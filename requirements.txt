@@ -1,4 +1,4 @@
-mcp>=2.0.0
+mcp>=2.3.0
 google-auth>=2.30.0
 google-auth-oauthlib>=1.2.0
 requests>=2.31.0
