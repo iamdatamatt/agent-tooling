@@ -1,0 +1,36 @@
+# Canonical cross-harness tooling manifest.
+# Machine-specific or personal servers belong in manifest.local.yaml (gitignored).
+
+version: 1
+
+mcp_servers:
+  google_data:
+    transport: stdio
+    runtime: python
+    script: servers/google_data_mcp.py
+    enabled: true
+    description: Read-only GA4 and Google Search Console via plain REST (no grpc).
+    auth_check: google_oauth
+
+  bing_webmaster:
+    transport: stdio
+    runtime: python
+    script: servers/bing_webmaster_mcp.py
+    enabled: true
+    description: Read-only Bing Webmaster Tools stats and crawl data.
+    auth_check: env:BING_WEBMASTER_API_KEY
+
+instructions:
+  clis:
+    - name: cf
+      label: Cloudflare CLI
+      note: "Use read-only commands by default. Confirm before create/delete/update/deploy."
+    - name: gh
+      label: GitHub CLI
+      note: "Never force-push, delete repos, or merge PRs without explicit user approval."
+    - name: gcloud
+      label: Google Cloud CLI
+      note: "Confirm before mutating cloud resources."
+    - name: rg
+      label: ripgrep
+      note: "Fast code search."

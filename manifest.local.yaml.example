@@ -1,0 +1,15 @@
+# Copy to manifest.local.yaml (gitignored) for personal or machine-only MCPs.
+# Entries here merge on top of manifest.yaml.
+
+mcp_servers:
+  # Example remote OAuth MCPs:
+  # openseo:
+  #   transport: http
+  #   url: https://app.openseo.so/mcp
+  #   auth: oauth
+  #   enabled: true
+  # craft:
+  #   transport: http
+  #   url: https://mcp.craft.do/my/mcp
+  #   auth: oauth
+  #   enabled: true

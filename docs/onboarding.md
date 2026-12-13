@@ -1,0 +1,28 @@
+# Onboarding & Maintenance
+
+## Add a new MCP server
+
+1. For a shared server, add it under `mcp_servers:` in `manifest.yaml`. For a personal/machine-only server, add it to `manifest.local.yaml` (gitignored).
+2. Preview and apply:
+   ```bash
+   python -m tooling sync
+   python -m tooling sync --apply
+   ```
+3. Verify with `python -m tooling doctor --verbose --smoke`.
+
+## Remove a server
+
+1. Remove or set `enabled: false` in `manifest.yaml` (or `manifest.local.yaml`).
+2. Run `python -m tooling sync --prune --apply`.
+   Only servers tracked in `.sync-state.json` are pruned; unmanaged servers you added manually to a harness are left alone.
+
+## Multi-machine workflow (e.g. MacBook Air)
+
+When switching machines:
+1. `git pull` in your local `agent-tooling` clone (the `post-merge` hook runs `doctor --quiet` automatically).
+2. If `doctor` reports drift, run `python -m tooling sync --apply`.
+3. Remote OAuth MCPs (`http` transport with `auth: oauth`) require a one-time browser login per machine/harness.
+
+## Windows App Control note
+
+Windows Smart App Control blocks unsigned native launchers (`uvx`, `pipx`) and some native extension DLLs (such as `grpc`'s `cygrpc`). Local servers in `servers/` intentionally use pure-Python + REST (`requests`, `google-auth`, `mcp>=2`) inside the repo `.venv`.
