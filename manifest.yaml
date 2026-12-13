@@ -20,17 +20,55 @@ mcp_servers:
     description: Read-only Bing Webmaster Tools stats and crawl data.
     auth_check: env:BING_WEBMASTER_API_KEY
 
+  openseo:
+    transport: http
+    url: https://app.openseo.so/mcp
+    auth: oauth
+    auth_check: oauth
+    enabled: true
+    description: OpenSEO MCP server (requires one-time OAuth login per harness).
+
+  maps_code_assist:
+    transport: http
+    url: https://mapscodeassist.googleapis.com/mcp
+    enabled: true
+    description: Google Maps Platform documentation and code assist MCP.
+
+  sonos:
+    transport: http
+    url: https://mcp.ws.sonos.com/mcp
+    auth: oauth
+    auth_check: oauth
+    enabled: true
+    description: Sonos speaker and playback control (requires one-time OAuth login per harness).
+
+  craft:
+    transport: http
+    url: https://mcp.craft.do/my/mcp
+    auth: oauth
+    auth_check: oauth
+    enabled: true
+    description: Craft Docs MCP server (requires one-time OAuth login per harness).
+
 instructions:
   clis:
     - name: cf
       label: Cloudflare CLI
+      required: true
+      auth_cmd: ["auth", "whoami"]
       note: "Use read-only commands by default. Confirm before create/delete/update/deploy."
     - name: gh
       label: GitHub CLI
+      required: true
+      auth_cmd: ["auth", "status"]
       note: "Never force-push, delete repos, or merge PRs without explicit user approval."
     - name: gcloud
       label: Google Cloud CLI
+      required: true
+      auth_cmd: ["auth", "list", "--filter=status:ACTIVE", "--format=value(account)"]
+      auth_expect_output: true
       note: "Confirm before mutating cloud resources."
     - name: rg
       label: ripgrep
+      required: true
       note: "Fast code search."

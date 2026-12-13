@@ -10,7 +10,7 @@ One canonical `manifest.yaml` for shared MCP servers and CLI instructions, synce
 
 ## Layout
 
-- `manifest.yaml` — Canonical shared MCP servers and CLI conventions.
+- `manifest.yaml` — Canonical shared MCP servers (`google_data`, `bing_webmaster`, `openseo`, `maps_code_assist`, `sonos`, `craft`) and CLI presence/auth conventions (`cf`, `gh`, `gcloud`, `rg`). Harness-specific skills and plugins are intentionally excluded.
 - `manifest.local.yaml.example` — Template for personal/machine-only servers (copy to `manifest.local.yaml`, gitignored).
 - `servers/` — Read-only stdio MCP servers (`google_data_mcp.py`, `bing_webmaster_mcp.py`).
 - `tooling/` — `bootstrap`, `sync`, `doctor`, `auth`, and `hooks` commands.
@@ -48,6 +48,6 @@ On Windows, replace `.venv/bin/python` with `.venv/Scripts/python.exe`.
 
 - `python -m tooling bootstrap [--upgrade]` — Create `.venv`, install `requirements.txt`, create `.env` if missing.
 - `python -m tooling sync [--apply] [--prune] [--skip-instructions]` — Sync `manifest.yaml` (+ `manifest.local.yaml`) to installed harnesses. Dry-run by default; creates timestamped `.bak-*` backups before writing. `--prune` removes only servers previously owned by `sync` (tracked in `.sync-state.json`).
-- `python -m tooling doctor [--quiet] [--verbose] [--smoke]` — Check git status/behind-origin (5-min cached fetch), `.venv`, harness config drift, auth presence, and optional stdio `initialize` + `tools/list`.
+- `python -m tooling doctor [--quiet] [--verbose] [--smoke]` — Check git status/behind-origin (5-min cached fetch), `.venv`, harness config drift, MCP auth presence, required CLI presence (`--verbose`/`--smoke` also run CLI auth probes), and optional stdio `initialize` + `tools/list`. Note: remote OAuth MCPs (`openseo`, `sonos`, `craft`) require a one-time interactive login per harness (`doctor` reports presence, not per-harness OAuth state).
 - `python -m tooling hooks {install|uninstall} [--apply]` — Wire `doctor --quiet` into Claude Code `SessionStart` and git `post-merge`/`post-checkout`. Harnesses without hook support get a reminder block in `AGENTS.md` / `GEMINI.md`.
 - `python -m tooling auth google [--account workspace] --client-secrets <file>` — Run local browser OAuth for read-only GA4 + Search Console scopes.

@@ -21,7 +21,8 @@
 When switching machines:
 1. `git pull` in your local `agent-tooling` clone (the `post-merge` hook runs `doctor --quiet` automatically).
 2. If `doctor` reports drift, run `python -m tooling sync --apply`.
-3. Remote OAuth MCPs (`http` transport with `auth: oauth`) require a one-time browser login per machine/harness.
+3. Remote OAuth MCPs (`http` transport with `auth: oauth` — `openseo`, `sonos`, `craft`) require a one-time browser login per machine/harness (`doctor` checks config presence, not per-harness OAuth tokens).
+4. Harness-specific skills and plugins are intentionally out of scope for this repo.
 
 ## Windows App Control note
 
