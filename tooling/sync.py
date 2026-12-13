@@ -86,6 +86,17 @@ def _mcp_matches(existing: dict[str, Any], desired: dict[str, Any]) -> bool:
     )
 
 
+def _find_matching_server(servers: dict[str, Any], name: str, spec: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
+    cur = servers.get(name)
+    if isinstance(cur, dict):
+        return name, cur
+    if spec["transport"] == "http":
+        for other_name, other_cfg in servers.items():
+            if isinstance(other_cfg, dict) and _mcp_matches(other_cfg, spec):
+                return other_name, other_cfg
+    return None, None
+
+
 def _format_toml_value(val: Any) -> str:
     if isinstance(val, bool):
         return "true" if val else "false"
@@ -132,15 +143,16 @@ def sync_json_mcp_file(
     changed = False
 
     for name, spec in mcps.items():
-        cur = servers.get(name)
-        if isinstance(cur, dict) and _mcp_matches(cur, spec):
-            actions.append(f"[{label}] SKIP   {name} (in sync)")
+        matched_name, cur = _find_matching_server(servers, name, spec)
+        if cur is not None and _mcp_matches(cur, spec):
+            alias = f" via '{matched_name}'" if matched_name and matched_name != name else ""
+            actions.append(f"[{label}] SKIP   {name} (in sync{alias})")
             continue
-        verb = "UPDATE" if isinstance(cur, dict) else "ADD"
+        verb = "UPDATE" if cur is not None else "ADD"
         actions.append(f"[{label}] {verb:<6} {name}")
         if apply:
             if spec["transport"] == "http":
-                servers[name] = {"url": spec["url"]}
+                servers[name] = {"type": "http", "url": spec["url"]} if label == "Claude" else {"url": spec["url"]}
             else:
                 servers[name] = {"command": spec["command"], "args": spec["args"]}
             changed = True
@@ -177,7 +189,7 @@ def sync_codex_toml(
     changed = False
 
     for name, spec in mcps.items():
-        cur = servers.get(name)
+        matched_name, cur = _find_matching_server(servers, name, spec)
         norm_cur = None
         if isinstance(cur, dict):
             norm_cur = {
@@ -186,7 +198,8 @@ def sync_codex_toml(
                 "args": cur.get("args") or [],
             }
         if norm_cur and _mcp_matches(norm_cur, spec):
-            actions.append(f"[{label}] SKIP   {name} (in sync)")
+            alias = f" via '{matched_name}'" if matched_name and matched_name != name else ""
+            actions.append(f"[{label}] SKIP   {name} (in sync{alias})")
             continue
         verb = "UPDATE" if isinstance(cur, dict) else "ADD"
         actions.append(f"[{label}] {verb:<6} {name}")
@@ -230,11 +243,12 @@ def sync_hermes_yaml(
     changed = False
 
     for name, spec in mcps.items():
-        cur = servers.get(name)
-        if isinstance(cur, dict) and _mcp_matches(cur, spec):
-            actions.append(f"[{label}] SKIP   {name} (in sync)")
+        matched_name, cur = _find_matching_server(servers, name, spec)
+        if cur is not None and _mcp_matches(cur, spec):
+            alias = f" via '{matched_name}'" if matched_name and matched_name != name else ""
+            actions.append(f"[{label}] SKIP   {name} (in sync{alias})")
             continue
-        verb = "UPDATE" if isinstance(cur, dict) else "ADD"
+        verb = "UPDATE" if cur is not None else "ADD"
         actions.append(f"[{label}] {verb:<6} {name}")
         if apply:
             if use_cli:

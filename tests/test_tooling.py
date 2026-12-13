@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import tempfile
 import tomllib
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 from tooling.doctor import run_doctor
 from tooling.hooks import run_hooks
@@ -146,6 +148,115 @@ mcp_servers:
         settings_after = json.loads((self.home / ".claude" / "settings.json").read_text(encoding="utf-8"))
         self.assertEqual(len(settings_after["hooks"]["SessionStart"]), 0)
         self.assertFalse(post_merge.exists())
+
+    def test_http_mcp_sync_idempotent_and_url_alias(self) -> None:
+        (self.repo / "manifest.yaml").write_text(
+            """
+version: 1
+mcp_servers:
+  openseo:
+    transport: http
+    url: https://app.openseo.so/mcp
+    auth: oauth
+    auth_check: oauth
+    enabled: true
+  maps_code_assist:
+    transport: http
+    url: https://mapscodeassist.googleapis.com/mcp
+    enabled: true
+""".lstrip(),
+            encoding="utf-8",
+        )
+        # Pre-populate Codex with an alias key for the same URL
+        codex_cfg = self.home / ".codex" / "config.toml"
+        codex_cfg.parent.mkdir(parents=True, exist_ok=True)
+        codex_cfg.write_text(
+            '[mcp_servers.maps-code-assist-mcp]\nurl = "https://mapscodeassist.googleapis.com/mcp"\n',
+            encoding="utf-8",
+        )
+
+        buf1 = StringIO()
+        with redirect_stdout(buf1):
+            run_sync(repo_root=self.repo, plat="mac", home=self.home, apply=True)
+        out1 = buf1.getvalue()
+        self.assertIn("[Codex] SKIP   maps_code_assist (in sync via 'maps-code-assist-mcp')", out1)
+        self.assertIn("[Codex] ADD    openseo", out1)
+
+        # Second run must be a no-op
+        buf2 = StringIO()
+        with redirect_stdout(buf2):
+            run_sync(repo_root=self.repo, plat="mac", home=self.home, apply=True)
+        out2 = buf2.getvalue()
+        self.assertNotIn("ADD", out2)
+        self.assertNotIn("UPDATE", out2)
+
+        claude_data = json.loads((self.home / ".claude.json").read_text(encoding="utf-8"))
+        self.assertEqual(claude_data["mcpServers"]["openseo"], {"type": "http", "url": "https://app.openseo.so/mcp"})
+
+        rc = run_doctor(repo_root=self.repo, plat="mac", home=self.home, quiet=True)
+        self.assertEqual(rc, 0)
+
+    def test_cli_presence_and_auth_checks(self) -> None:
+        (self.repo / "manifest.yaml").write_text(
+            """
+version: 1
+mcp_servers: {}
+instructions:
+  clis:
+    - name: cf
+      label: Cloudflare CLI
+      required: true
+      auth_cmd: ["auth", "whoami"]
+    - name: gcloud
+      label: Google Cloud CLI
+      required: true
+      auth_cmd: ["auth", "list"]
+      auth_expect_output: true
+    - name: optional_tool
+      label: Optional Tool
+      required: false
+""".lstrip(),
+            encoding="utf-8",
+        )
+
+        # 1. Missing required CLI fails
+        with patch("tooling.doctor.shutil.which", side_effect=lambda c: "/usr/bin/cf" if c == "cf" else None):
+            with patch("tooling.sync.shutil.which", side_effect=lambda c: "/usr/bin/cf" if c == "cf" else None):
+                buf = StringIO()
+                with redirect_stdout(buf):
+                    rc = run_doctor(repo_root=self.repo, plat="mac", home=self.home)
+                self.assertEqual(rc, 1)
+                self.assertIn("cli `gcloud` not found on PATH", buf.getvalue())
+                self.assertNotIn("optional_tool", buf.getvalue())
+
+        # 2. Auth failure & timeout under --verbose (never leaks stdout/stderr)
+        with patch("tooling.doctor.shutil.which", side_effect=lambda c: f"/usr/bin/{c}" if c in ("cf", "gcloud") else None):
+            def fake_run(cmd, **kwargs):
+                if "cf" in cmd[0]:
+                    return subprocess.CompletedProcess(cmd, 1, stdout="SECRET_TOKEN_123", stderr="not logged in")
+                raise subprocess.TimeoutExpired(cmd, 5)
+
+            with patch("tooling.doctor.subprocess.run", side_effect=fake_run):
+                buf = StringIO()
+                with redirect_stdout(buf):
+                    rc = run_doctor(repo_root=self.repo, plat="mac", home=self.home, verbose=True)
+                out = buf.getvalue()
+                self.assertEqual(rc, 1)
+                self.assertIn("cli `cf` not authenticated", out)
+                self.assertIn("cli `gcloud` auth check timed out", out)
+                self.assertNotIn("SECRET_TOKEN_123", out)
+
+        # 3. Empty output when auth_expect_output=true fails; non-empty passes
+        with patch("tooling.doctor.shutil.which", side_effect=lambda c: f"/usr/bin/{c}" if c in ("cf", "gcloud") else None):
+            with patch(
+                "tooling.doctor.subprocess.run",
+                side_effect=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout="ok\n" if "cf" in cmd[0] else "", stderr=""),
+            ):
+                buf = StringIO()
+                with redirect_stdout(buf):
+                    rc = run_doctor(repo_root=self.repo, plat="mac", home=self.home, verbose=True)
+                self.assertEqual(rc, 1)
+                self.assertIn("cli `gcloud` has no active account", buf.getvalue())
 
 
 if __name__ == "__main__":

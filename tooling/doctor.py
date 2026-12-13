@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import asyncio
-import datetime as dt
 import json
 import os
+import shutil
 import subprocess
 import time
 import tomllib
@@ -14,7 +14,7 @@ from typing import Any
 import yaml
 
 from .manifest import REPO_ROOT, detect_platform, load_env_file, load_manifest, resolve_mcps, venv_python
-from .sync import _mcp_matches, harness_paths, load_sync_state
+from .sync import _find_matching_server, _mcp_matches, harness_paths, load_sync_state
 
 CACHE_FILE = ".doctor-cache.json"
 FETCH_TTL_SECONDS = 300
@@ -94,21 +94,59 @@ async def _smoke_test_stdio(command: str, args: list[str]) -> tuple[bool, str]:
             return True, f"{len(tools.tools)} tools"
 
 
-def _check_auth(auth_spec: str | None, env_map: dict[str, str], home: Path) -> str | None:
+def _check_auth(auth_spec: str | None, env_map: dict[str, str], home: Path) -> tuple[str | None, str | None]:
+    """Return (error_issue, info_note)."""
     if not auth_spec:
-        return None
+        return None, None
+    if auth_spec == "oauth":
+        return None, "requires one-time OAuth login per harness"
     if auth_spec.startswith("env:"):
         var = auth_spec.split(":", 1)[1]
         val = os.environ.get(var) or env_map.get(var, "")
         if not val:
-            return f"missing {var} in env or .env"
-        return None
+            return f"missing {var} in env or .env", None
+        return None, None
     if auth_spec == "google_oauth":
         base = Path(os.environ["GOOGLE_TOKEN_DIR"]) if os.environ.get("GOOGLE_TOKEN_DIR") else (home / ".config" / "agent-tooling" / "google")
         tokens = list(base.glob("*/google_token.json")) if base.exists() else []
         if not tokens:
-            return f"Google OAuth not configured; run `python -m tooling auth google`"
-    return None
+            return "Google OAuth not configured; run `python -m tooling auth google`", None
+    return None, None
+
+
+def _check_cli_entry(item: dict[str, Any], check_auth: bool) -> tuple[str | None, str | None]:
+    """Check CLI presence and optionally auth. Returns (issue, info)."""
+    name = str(item.get("name", "")).strip()
+    if not name:
+        return None, None
+    required = bool(item.get("required", True))
+    exe = shutil.which(name)
+    if not exe:
+        msg = f"cli `{name}` not found on PATH"
+        return (msg, None) if required else (None, msg)
+
+    auth_cmd = item.get("auth_cmd")
+    if not check_auth or not auth_cmd:
+        return None, f"cli `{name}`: ok"
+
+    try:
+        r = subprocess.run(
+            [exe, *(str(a) for a in auth_cmd)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except subprocess.TimeoutExpired:
+        return f"cli `{name}` auth check timed out", None
+    except Exception as exc:
+        return f"cli `{name}` auth check error: {exc}", None
+
+    if r.returncode != 0:
+        return f"cli `{name}` not authenticated", None
+    if item.get("auth_expect_output") and not (r.stdout or "").strip():
+        return f"cli `{name}` has no active account", None
+    return None, f"cli `{name}`: authenticated"
 
 
 def run_doctor(
@@ -151,23 +189,38 @@ def run_doctor(
             if h_name != "hermes" and verbose:
                 infos.append(f"{h_name}: config not found ({h_path})")
             continue
+        matched_keys: set[str] = set()
         for mcp_name, spec in mcps.items():
-            cur = servers.get(mcp_name)
-            if not isinstance(cur, dict):
+            matched_name, cur = _find_matching_server(servers, mcp_name, spec)
+            if cur is None:
                 issues.append(f"{h_name}: missing {mcp_name}")
             elif not _mcp_matches(cur, spec):
                 issues.append(f"{h_name}: {mcp_name} config drifted")
-        extras = sorted(set(servers.keys()) - set(mcps.keys()))
+            elif matched_name:
+                matched_keys.add(matched_name)
+        extras = sorted(set(servers.keys()) - matched_keys - set(mcps.keys()))
         if extras and verbose:
             infos.append(f"{h_name}: unmanaged servers: {', '.join(extras)}")
 
     # 4. Auth checks (presence only, never print secrets)
     for mcp_name, spec in mcps.items():
-        err = _check_auth(spec.get("auth_check"), env_map, home)
+        err, note = _check_auth(spec.get("auth_check"), env_map, home)
         if err:
             issues.append(f"{mcp_name}: {err}")
+        elif note and verbose:
+            infos.append(f"{mcp_name}: {note}")
 
-    # 5. Optional live stdio smoke test
+    # 5. CLI presence & optional auth checks
+    clis = (manifest.get("instructions") or {}).get("clis") or []
+    run_cli_auth = verbose or smoke
+    for cli_item in clis:
+        cli_err, cli_info = _check_cli_entry(cli_item, check_auth=run_cli_auth)
+        if cli_err:
+            issues.append(cli_err)
+        elif cli_info and verbose:
+            infos.append(cli_info)
+
+    # 6. Optional live stdio smoke test
     if smoke and py.exists():
         for mcp_name, spec in mcps.items():
             if spec["transport"] != "stdio":
