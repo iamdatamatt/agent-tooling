@@ -12,7 +12,13 @@ from .sync import backup_file
 
 def _claude_hook_command(repo_root: Path, plat: str) -> str:
     py = venv_python(repo_root, plat)
-    return f'"{py}" -m tooling doctor --quiet'
+    if plat == "win":
+        root = str(repo_root).replace("\\", "/")
+        return (
+            f'"{py}" -c "import sys; sys.path.insert(0, {root!r}); '
+            f'from tooling.__main__ import main; raise SystemExit(main())" doctor --quiet'
+        )
+    return f'PYTHONPATH="{repo_root}" "{py}" -m tooling doctor --quiet'
 
 
 def run_hooks(
@@ -41,8 +47,10 @@ def run_hooks(
         if not isinstance(entry, dict):
             return False
         for h in entry.get("hooks") or []:
-            if isinstance(h, dict) and "tooling doctor" in str(h.get("command", "")):
-                return True
+            if isinstance(h, dict):
+                cmd = str(h.get("command", ""))
+                if "tooling doctor" in cmd or "tooling.__main__" in cmd:
+                    return True
         return False
 
     if action == "install":
@@ -71,7 +79,7 @@ def run_hooks(
                 script = (
                     "#!/bin/sh\n"
                     "# agent-tooling drift check\n"
-                    f'"{venv_python(repo_root, plat)}" -m tooling doctor --quiet || true\n'
+                    f'PYTHONPATH="{repo_root}" "{venv_python(repo_root, plat)}" -m tooling doctor --quiet || true\n'
                 )
                 print(f"[Git Hook]    {'WRITE' if apply else 'PLAN '} {hp}")
                 if apply:
