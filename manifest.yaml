@@ -12,6 +12,14 @@ mcp_servers:
     description: Read-only GA4 and Google Search Console via plain REST (no grpc).
     auth_check: google_oauth
 
+  google_workspace:
+    transport: stdio
+    runtime: python
+    script: servers/google_workspace_mcp.py
+    enabled: true
+    description: Multi-account Google Workspace proxy over official *mcp.googleapis.com endpoints (fan-out searches, fallback reads, explicit-account writes).
+    auth_check: google_oauth
+
   bing_webmaster:
     transport: stdio
     runtime: python

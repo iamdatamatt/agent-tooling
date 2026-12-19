@@ -36,9 +36,10 @@ def main(argv: list[str] | None = None) -> int:
 
     a = sub.add_parser("auth", parents=[common], help="Authenticate local data sources.")
     asub = a.add_subparsers(dest="provider", required=True)
-    ag = asub.add_parser("google", parents=[common], help="Run Google OAuth flow for GA4 + GSC.")
+    ag = asub.add_parser("google", parents=[common], help="Run Google OAuth flow for GA4/GSC and/or Workspace MCP.")
     ag.add_argument("--account", default="workspace")
     ag.add_argument("--client-secrets", default="")
+    ag.add_argument("--preset", choices=["ga4_gsc", "workspace", "all"], default="ga4_gsc")
 
     h = sub.add_parser("hooks", parents=[common], help="Install or uninstall drift-check hooks.")
     h.add_argument("action", choices=["install", "uninstall"])
@@ -68,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.cmd == "auth":
         if args.provider == "google":
-            return run_auth_google(account=args.account, client_secrets=args.client_secrets)
+            return run_auth_google(account=args.account, client_secrets=args.client_secrets, preset=args.preset)
     if args.cmd == "hooks":
         return run_hooks(
             action=args.action,
