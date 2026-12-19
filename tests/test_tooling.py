@@ -139,8 +139,11 @@ mcp_servers:
         run_hooks("install", repo_root=self.repo, plat="linux", home=self.home, apply=True)
         settings = json.loads((self.home / ".claude" / "settings.json").read_text(encoding="utf-8"))
         self.assertEqual(len(settings["hooks"]["SessionStart"]), 1)
+        cmd = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        self.assertIn(f'PYTHONPATH="{self.repo}"', cmd)
         post_merge = git_hooks / "post-merge"
         self.assertTrue(post_merge.exists())
+        self.assertIn(f'PYTHONPATH="{self.repo}"', post_merge.read_text(encoding="utf-8"))
         if os.name != "nt":
             self.assertTrue(post_merge.stat().st_mode & 0o111)
 
