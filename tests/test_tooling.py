@@ -261,6 +261,74 @@ instructions:
                 self.assertEqual(rc, 1)
                 self.assertIn("cli `gcloud` has no active account", buf.getvalue())
 
+    def test_skill_sources_sync_conflict_and_doctor(self) -> None:
+        skills_repo = self.root / "my-skills"
+        skills_dir = skills_repo / "skills"
+        (skills_dir / "team-one").mkdir(parents=True)
+        (skills_dir / "team-one" / "SKILL.md").write_text("# team-one\n", encoding="utf-8")
+        (skills_dir / "other-two").mkdir(parents=True)
+        (skills_dir / "other-two" / "SKILL.md").write_text("# other-two\n", encoding="utf-8")
+
+        (self.repo / "manifest.yaml").write_text("version: 1\nmcp_servers: {}\n", encoding="utf-8")
+        target_a = self.home / ".agents" / "skills"
+        target_b = self.home / ".claude" / "skills"
+        (self.repo / "manifest.local.yaml").write_text(
+            f"""
+skill_sources:
+  team:
+    path: {skills_dir.as_posix()}
+    prefix: team-
+    targets:
+      - {target_a.as_posix()}
+      - {target_b.as_posix()}
+    hermes_external_dir: true
+""".lstrip(),
+            encoding="utf-8",
+        )
+        hermes_cfg = self.home / ".hermes" / "config.yaml"
+        hermes_cfg.parent.mkdir(parents=True, exist_ok=True)
+        hermes_cfg.write_text("mcp_servers: {}\n", encoding="utf-8")
+
+        # Dry-run writes nothing
+        run_sync(repo_root=self.repo, plat="mac", home=self.home, apply=False, skip_instructions=True)
+        self.assertFalse((target_a / "team-one").exists())
+
+        # Apply creates links for matching prefix only and updates Hermes external_dirs
+        run_sync(repo_root=self.repo, plat="mac", home=self.home, apply=True, skip_instructions=True)
+        self.assertEqual((target_a / "team-one").resolve(), (skills_dir / "team-one").resolve())
+        self.assertFalse((target_a / "other-two").exists())
+        self.assertTrue((target_b / "team-one").exists())
+
+        # Second run is idempotent
+        buf_idem = StringIO()
+        with redirect_stdout(buf_idem):
+            run_sync(repo_root=self.repo, plat="mac", home=self.home, apply=True, skip_instructions=True)
+        self.assertNotIn("LINK", buf_idem.getvalue())
+        self.assertNotIn("ADD", buf_idem.getvalue())
+
+        # Doctor passes cleanly
+        buf = StringIO()
+        with redirect_stdout(buf):
+            rc = run_doctor(repo_root=self.repo, plat="mac", home=self.home, verbose=True)
+        self.assertEqual(rc, 0, msg=buf.getvalue())
+
+        # Doctor detects missing link
+        (target_b / "team-one").unlink()
+        buf2 = StringIO()
+        with redirect_stdout(buf2):
+            rc2 = run_doctor(repo_root=self.repo, plat="mac", home=self.home, quiet=True)
+        self.assertEqual(rc2, 1)
+        self.assertIn("skill_source `team`: missing link", buf2.getvalue())
+
+        # Conflict directory is preserved and reported
+        conflict_dir = target_b / "team-one"
+        conflict_dir.mkdir(parents=True)
+        buf3 = StringIO()
+        with redirect_stdout(buf3):
+            run_sync(repo_root=self.repo, plat="mac", home=self.home, apply=True, skip_instructions=True)
+        self.assertIn("CONFLICT", buf3.getvalue())
+        self.assertTrue(conflict_dir.is_dir() and not conflict_dir.is_symlink())
+
 
 if __name__ == "__main__":
     unittest.main()

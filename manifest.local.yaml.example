@@ -13,3 +13,18 @@ mcp_servers:
   #   url: https://mcp.craft.do/my/mcp
   #   auth: oauth
   #   enabled: true
+
+# Optional local/private skill repositories linked into harness skill dirs.
+# Keep private repository paths and names here (gitignored), not in manifest.yaml.
+# skill_sources:
+#   team_skills:
+#     path: ~/code/my-skills/skills
+#     enabled: true
+#     prefix: ""                  # optional name filter, e.g. "team-"
+#     # targets:                  # optional; defaults to per-platform harness dirs
+#     #   - .agents/skills
+#     #   - .claude/skills
+#     #   - .codex/skills
+#     #   - .gemini/antigravity-cli/skills
+#     hermes_external_dir: true   # default true; adds path to Hermes skills.external_dirs
+#     # repo_root: ~/code/my-skills  # optional; auto-detected by walking up for .git
