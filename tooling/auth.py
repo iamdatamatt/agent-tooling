@@ -1,17 +1,45 @@
-"""Per-machine Google OAuth helper (read-only GA4 + Search Console scopes)."""
+"""Per-machine Google OAuth helper (GA4/GSC and Google Workspace MCP scopes)."""
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
 
-SCOPES = [
+GA4_GSC_SCOPES = [
     "https://www.googleapis.com/auth/analytics.readonly",
     "https://www.googleapis.com/auth/webmasters.readonly",
 ]
 
+WORKSPACE_SCOPES = [
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.compose",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/drive.file",
+    "https://www.googleapis.com/auth/documents.readonly",
+    "https://www.googleapis.com/auth/documents",
+    "https://www.googleapis.com/auth/spreadsheets.readonly",
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/presentations.readonly",
+    "https://www.googleapis.com/auth/presentations",
+    "https://www.googleapis.com/auth/calendar.readonly",
+    "https://www.googleapis.com/auth/calendar.events",
+    "https://www.googleapis.com/auth/tasks",
+    "https://www.googleapis.com/auth/contacts.readonly",
+    "https://www.googleapis.com/auth/userinfo.profile",
+]
 
-def run_auth_google(account: str = "workspace", client_secrets: str = "") -> int:
+SCOPE_PRESETS: dict[str, list[str]] = {
+    "ga4_gsc": GA4_GSC_SCOPES,
+    "workspace": WORKSPACE_SCOPES,
+    "all": GA4_GSC_SCOPES + WORKSPACE_SCOPES,
+}
+
+# Backwards-compatible alias for callers expecting SCOPES.
+SCOPES = GA4_GSC_SCOPES
+
+
+def run_auth_google(account: str = "workspace", client_secrets: str = "", preset: str = "ga4_gsc") -> int:
     try:
         from google_auth_oauthlib.flow import InstalledAppFlow
     except ImportError:
@@ -19,6 +47,10 @@ def run_auth_google(account: str = "workspace", client_secrets: str = "") -> int
             "Install `google-auth-oauthlib` in .venv to run the interactive browser OAuth flow, "
             "or copy an existing authorized user google_token.json into GOOGLE_TOKEN_DIR."
         )
+        return 1
+
+    if preset not in SCOPE_PRESETS:
+        print(f"Unknown preset '{preset}'. Expected one of: {', '.join(sorted(SCOPE_PRESETS))}.")
         return 1
 
     if not client_secrets or not Path(client_secrets).exists():
@@ -33,9 +65,10 @@ def run_auth_google(account: str = "workspace", client_secrets: str = "") -> int
     out = base / account / "google_token.json"
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    flow = InstalledAppFlow.from_client_secrets_file(client_secrets, SCOPES)
+    scopes = SCOPE_PRESETS[preset]
+    flow = InstalledAppFlow.from_client_secrets_file(client_secrets, scopes)
     creds = flow.run_local_server(port=0)
     out.write_text(creds.to_json(), encoding="utf-8")
     data = json.loads(out.read_text(encoding="utf-8"))
-    print(f"Saved Google OAuth token for '{account}' to {out} (scopes: {len(data.get('scopes', SCOPES))}).")
+    print(f"Saved Google OAuth token for '{account}' (preset={preset}) to {out} (scopes: {len(data.get('scopes', scopes))}).")
     return 0

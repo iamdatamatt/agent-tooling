@@ -108,9 +108,11 @@ def _check_auth(auth_spec: str | None, env_map: dict[str, str], home: Path) -> t
         return None, None
     if auth_spec == "google_oauth":
         base = Path(os.environ["GOOGLE_TOKEN_DIR"]) if os.environ.get("GOOGLE_TOKEN_DIR") else (home / ".config" / "agent-tooling" / "google")
-        tokens = list(base.glob("*/google_token.json")) if base.exists() else []
+        tokens = sorted(base.glob("*/google_token.json")) if base.exists() else []
         if not tokens:
             return "Google OAuth not configured; run `python -m tooling auth google`", None
+        names = ", ".join(t.parent.name for t in tokens)
+        return None, f"{len(tokens)} account(s): {names}"
     return None, None
 
 
