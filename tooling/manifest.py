@@ -100,3 +100,82 @@ def resolve_mcps(
                 "description": cfg.get("description", ""),
             }
     return resolved
+
+
+def default_skill_targets(plat: str) -> list[str]:
+    if plat == "win":
+        return [
+            ".agents/skills",
+            ".claude/skills",
+            ".codex/skills",
+            ".gemini/antigravity/skills",
+            ".gemini/antigravity-cli/skills",
+        ]
+    return [
+        ".agents/skills",
+        ".claude/skills",
+        ".codex/skills",
+        ".gemini/antigravity-cli/skills",
+    ]
+
+
+def _expand_path(raw: str, base: Path) -> Path:
+    p = Path(str(raw)).expanduser()
+    if p.is_absolute():
+        return p
+    return base / p
+
+
+def _find_git_root(path: Path) -> Path | None:
+    for candidate in (path, *path.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    return None
+
+
+def resolve_skill_sources(
+    manifest: dict[str, Any],
+    home: Path | None = None,
+    plat: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    home = home or Path.home()
+    plat = plat or detect_platform()
+    raw_sources = manifest.get("skill_sources") or {}
+    resolved: dict[str, dict[str, Any]] = {}
+    for name, cfg in raw_sources.items():
+        if not isinstance(cfg, dict) or not cfg.get("enabled", True):
+            continue
+        raw_path = cfg.get("path")
+        if not raw_path:
+            continue
+        src_path = _expand_path(str(raw_path), home)
+        raw_targets = cfg.get("targets")
+        target_list = list(raw_targets) if isinstance(raw_targets, list) else default_skill_targets(plat)
+        targets = [_expand_path(str(t), home) for t in target_list]
+        raw_repo = cfg.get("repo_root")
+        repo_root = _expand_path(str(raw_repo), home) if raw_repo else _find_git_root(src_path)
+        resolved[name] = {
+            "path": src_path,
+            "repo_root": repo_root,
+            "prefix": str(cfg.get("prefix") or ""),
+            "targets": targets,
+            "hermes_external_dir": bool(cfg.get("hermes_external_dir", True)),
+        }
+    return resolved
+
+
+def discover_skills(source: dict[str, Any]) -> list[tuple[str, Path]]:
+    """Return sorted (skill_name, skill_dir) pairs containing SKILL.md."""
+    src_path: Path = source["path"]
+    prefix: str = source.get("prefix") or ""
+    if not src_path.is_dir():
+        return []
+    found: list[tuple[str, Path]] = []
+    for entry in sorted(src_path.iterdir(), key=lambda p: p.name):
+        if not entry.is_dir():
+            continue
+        if prefix and not entry.name.startswith(prefix):
+            continue
+        if (entry / "SKILL.md").is_file():
+            found.append((entry.name, entry))
+    return found

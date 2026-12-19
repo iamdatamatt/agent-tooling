@@ -13,14 +13,14 @@ from typing import Any
 
 import yaml
 
-from .manifest import REPO_ROOT, detect_platform, load_env_file, load_manifest, resolve_mcps, venv_python
-from .sync import _find_matching_server, _mcp_matches, harness_paths, load_sync_state
+from .manifest import REPO_ROOT, detect_platform, discover_skills, load_env_file, load_manifest, resolve_mcps, resolve_skill_sources, venv_python
+from .sync import _find_matching_server, _is_link_or_junction, _mcp_matches, _norm_dir, harness_paths, load_sync_state
 
 CACHE_FILE = ".doctor-cache.json"
 FETCH_TTL_SECONDS = 300
 
 
-def _git_behind_count(repo_root: Path) -> tuple[bool, int, str]:
+def _git_behind_count(repo_root: Path, cache_path: Path | None = None, cache_key: str = "last_fetch") -> tuple[bool, int, str]:
     """Return (dirty, commits_behind, note). Uses cached fetch every 5 minutes."""
     if not (repo_root / ".git").exists():
         return False, 0, "not a git repo"
@@ -33,13 +33,19 @@ def _git_behind_count(repo_root: Path) -> tuple[bool, int, str]:
     )
     dirty = bool(dirty_r.stdout.strip())
 
-    cache_path = repo_root / CACHE_FILE
+    effective_cache = cache_path if cache_path is not None else (repo_root / CACHE_FILE)
     now = time.time()
+    cache_data: dict[str, Any] = {}
     last_fetch = 0.0
-    if cache_path.exists():
+    if effective_cache.exists():
         try:
-            last_fetch = float(json.loads(cache_path.read_text(encoding="utf-8")).get("last_fetch", 0))
+            cache_data = json.loads(effective_cache.read_text(encoding="utf-8"))
+            if isinstance(cache_data, dict):
+                last_fetch = float(cache_data.get(cache_key, 0))
+            else:
+                cache_data = {}
         except Exception:
+            cache_data = {}
             last_fetch = 0.0
 
     if now - last_fetch > FETCH_TTL_SECONDS:
@@ -50,7 +56,8 @@ def _git_behind_count(repo_root: Path) -> tuple[bool, int, str]:
                 text=True,
                 timeout=3,
             )
-            cache_path.write_text(json.dumps({"last_fetch": now}), encoding="utf-8")
+            cache_data[cache_key] = now
+            effective_cache.write_text(json.dumps(cache_data), encoding="utf-8")
         except Exception:
             pass
 
@@ -219,6 +226,44 @@ def run_doctor(
             issues.append(cli_err)
         elif cli_info and verbose:
             infos.append(cli_info)
+
+    # 5b. Local/private skill sources (from manifest.local.yaml or manifest.yaml)
+    skill_sources = resolve_skill_sources(manifest, home=home, plat=plat)
+    hermes_ext_norm: set[str] | None = None
+    if skill_sources and paths["hermes"].exists():
+        h_raw = paths["hermes"].read_text(encoding="utf-8")
+        h_data = yaml.safe_load(h_raw) or {}
+        h_ext = (h_data.get("skills") or {}).get("external_dirs") or []
+        hermes_ext_norm = {_norm_dir(p) for p in h_ext}
+
+    cache_file = repo_root / CACHE_FILE
+    for src_name, src in skill_sources.items():
+        src_path: Path = src["path"]
+        if not src_path.is_dir():
+            issues.append(f"skill_source `{src_name}`: missing path ({src_path})")
+            continue
+        src_repo: Path | None = src.get("repo_root")
+        if src_repo is not None:
+            _s_dirty, s_behind, _s_note = _git_behind_count(
+                src_repo,
+                cache_path=cache_file,
+                cache_key=f"skill_fetch:{src_name}",
+            )
+            if s_behind > 0:
+                issues.append(f"skill_source `{src_name}`: {s_behind} commit(s) behind origin (git pull)")
+        skills = discover_skills(src)
+        for target_dir in src["targets"]:
+            for skill_name, skill_dir in skills:
+                dst = target_dir / skill_name
+                if not os.path.lexists(dst):
+                    issues.append(f"skill_source `{src_name}`: missing link {dst}")
+                elif not _is_link_or_junction(dst) or dst.resolve() != skill_dir.resolve():
+                    issues.append(f"skill_source `{src_name}`: drifted link {dst}")
+        if src.get("hermes_external_dir") and hermes_ext_norm is not None:
+            if _norm_dir(src_path) not in hermes_ext_norm:
+                issues.append(f"hermes: missing external_dir for skill_source `{src_name}`")
+        if verbose:
+            infos.append(f"skill_source `{src_name}`: {len(skills)} skill(s) checked")
 
     # 6. Optional live stdio smoke test
     if smoke and py.exists():

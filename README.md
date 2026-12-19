@@ -11,7 +11,7 @@ One canonical `manifest.yaml` for shared MCP servers and CLI instructions, synce
 ## Layout
 
 - `manifest.yaml` — Canonical shared MCP servers (`google_data`, `bing_webmaster`, `openseo`, `maps_code_assist`, `sonos`, `craft`) and CLI presence/auth conventions (`cf`, `gh`, `gcloud`, `rg`). Harness-specific skills and plugins are intentionally excluded.
-- `manifest.local.yaml.example` — Template for personal/machine-only servers (copy to `manifest.local.yaml`, gitignored).
+- `manifest.local.yaml.example` — Template for personal/machine-only MCP servers and local `skill_sources` (copy to `manifest.local.yaml`, gitignored).
 - `servers/` — Read-only stdio MCP servers (`google_data_mcp.py`, `bing_webmaster_mcp.py`).
 - `tooling/` — `bootstrap`, `sync`, `doctor`, `auth`, and `hooks` commands.
 - `docs/` — New-machine setup and onboarding guides.

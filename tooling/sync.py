@@ -17,7 +17,7 @@ from typing import Any
 
 import yaml
 
-from .manifest import REPO_ROOT, detect_platform, load_manifest, resolve_mcps
+from .manifest import REPO_ROOT, detect_platform, discover_skills, load_manifest, resolve_mcps, resolve_skill_sources
 
 MARKER_START = "<!-- agent-tooling-sync:start -->"
 MARKER_END = "<!-- agent-tooling-sync:end -->"
@@ -345,6 +345,120 @@ def sync_instructions(home: Path, manifest: dict[str, Any], repo_root: Path, app
     return actions
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junction = getattr(os.path, "isjunction", None)
+    return bool(is_junction and is_junction(str(path)))
+
+
+def _norm_dir(path: str | Path) -> str:
+    return os.path.normcase(str(Path(path).expanduser().resolve()))
+
+
+def _make_dir_link(dst: Path, src: Path, plat: str) -> None:
+    if plat == "win":
+        r = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(dst), str(src)],
+            capture_output=True,
+            text=True,
+        )
+        if r.returncode != 0:
+            detail = (r.stderr or r.stdout).strip()
+            raise RuntimeError(f"mklink /J failed for {dst}: {detail}")
+    else:
+        os.symlink(src, dst, target_is_directory=True)
+
+
+def _unlink_dir_link(path: Path, plat: str) -> None:
+    if plat == "win" and not path.is_symlink():
+        os.rmdir(path)
+    else:
+        path.unlink()
+
+
+def sync_hermes_external_dirs(
+    cfg_path: Path,
+    skill_sources: dict[str, dict[str, Any]],
+    apply: bool,
+) -> list[str]:
+    label = "Hermes"
+    wanted = [
+        (name, src["path"].resolve())
+        for name, src in skill_sources.items()
+        if src.get("hermes_external_dir") and src["path"].is_dir()
+    ]
+    if not wanted:
+        return []
+    if not cfg_path.exists():
+        return [f"[{label}] SKIP   external_dirs (not installed)"]
+
+    data = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    skills_cfg = data.setdefault("skills", {})
+    existing = list(skills_cfg.get("external_dirs") or [])
+    existing_norm = {_norm_dir(p) for p in existing}
+
+    actions: list[str] = []
+    updated = list(existing)
+    for name, path in wanted:
+        if _norm_dir(path) in existing_norm:
+            actions.append(f"[{label}] SKIP   external_dir {name} (in sync)")
+            continue
+        actions.append(f"[{label}] ADD    external_dir {name} ({path.as_posix()})")
+        updated.append(path.as_posix())
+        existing_norm.add(_norm_dir(path))
+
+    if apply and updated != existing:
+        backup_file(cfg_path)
+        hermes_exe = shutil.which("hermes")
+        use_cli = hermes_exe is not None and cfg_path == hermes_config_path(Path.home(), detect_platform())
+        if use_cli:
+            subprocess.run([hermes_exe, "config", "set", "skills.external_dirs", json.dumps(updated)], check=True)
+        else:
+            skills_cfg["external_dirs"] = updated
+            cfg_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+    return actions
+
+
+def sync_skill_sources(
+    skill_sources: dict[str, dict[str, Any]],
+    plat: str,
+    apply: bool,
+) -> list[str]:
+    actions: list[str] = []
+    for name, src in skill_sources.items():
+        src_path: Path = src["path"]
+        if not src_path.is_dir():
+            actions.append(f"[Skills:{name}] SKIP   missing source path ({src_path})")
+            continue
+        skills = discover_skills(src)
+        if not skills:
+            actions.append(f"[Skills:{name}] SKIP   no skills found in {src_path}")
+            continue
+        for target_dir in src["targets"]:
+            if apply:
+                target_dir.mkdir(parents=True, exist_ok=True)
+            for skill_name, skill_dir in skills:
+                dst = target_dir / skill_name
+                if os.path.lexists(dst):
+                    if _is_link_or_junction(dst):
+                        if dst.resolve() == skill_dir.resolve():
+                            actions.append(f"[Skills:{name}] SKIP   {dst} (in sync)")
+                            continue
+                        actions.append(f"[Skills:{name}] UPDATE {dst}")
+                        if apply:
+                            _unlink_dir_link(dst, plat)
+                            _make_dir_link(dst, skill_dir, plat)
+                    else:
+                        actions.append(f"[Skills:{name}] CONFLICT {dst} (exists and is not a link)")
+                else:
+                    actions.append(f"[Skills:{name}] LINK   {dst}")
+                    if apply:
+                        _make_dir_link(dst, skill_dir, plat)
+    return actions
+
+
 def run_sync(
     repo_root: Path = REPO_ROOT,
     plat: str | None = None,
@@ -357,6 +471,7 @@ def run_sync(
     home = home or Path.home()
     manifest = load_manifest(repo_root)
     mcps = resolve_mcps(manifest, repo_root=repo_root, plat=plat)
+    skill_sources = resolve_skill_sources(manifest, home=home, plat=plat)
     state = load_sync_state(repo_root)
     owned_prev = set(state.get("owned_mcps") or [])
     paths = harness_paths(home, plat)
@@ -364,6 +479,8 @@ def run_sync(
     mode = "APPLY" if apply else "DRY-RUN"
     print(f"=== Agent Tooling Sync ({mode}, platform={plat}) ===")
     print("Manifest MCPs:", ", ".join(mcps.keys()) or "(none)")
+    if skill_sources:
+        print("Skill sources:", ", ".join(skill_sources.keys()))
     print()
 
     lines: list[str] = []
@@ -371,6 +488,11 @@ def run_sync(
     lines.extend(sync_json_mcp_file("Claude", paths["claude"], mcps, owned_prev, prune=prune, apply=apply))
     lines.extend(sync_codex_toml(paths["codex"], mcps, owned_prev, prune=prune, apply=apply))
     lines.extend(sync_json_mcp_file("Agy", paths["agy"], mcps, owned_prev, prune=prune, apply=apply))
+
+    if skill_sources:
+        lines.append("")
+        lines.extend(sync_skill_sources(skill_sources, plat=plat, apply=apply))
+        lines.extend(sync_hermes_external_dirs(paths["hermes"], skill_sources, apply=apply))
 
     if not skip_instructions:
         lines.append("")
