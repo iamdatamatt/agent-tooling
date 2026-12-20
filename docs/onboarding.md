@@ -13,8 +13,8 @@
 ## Remove a server
 
 1. Remove or set `enabled: false` in `manifest.yaml` (or `manifest.local.yaml`).
-2. Run `python -m tooling sync --prune --apply`.
-   Only servers tracked in `.sync-state.json` are pruned; unmanaged servers you added manually to a harness are left alone.
+2. Preview with `python -m tooling sync --prune`, then repeat with `--apply`.
+   Sync tracks ownership separately for each profile in `.sync-state.json`. It keeps manually added and locally edited entries. Older name-only records also stay in place. Inspect the preview before applying.
 
 ## Multi-machine workflow (e.g. MacBook Air)
 

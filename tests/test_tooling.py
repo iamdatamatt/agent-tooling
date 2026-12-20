@@ -3,19 +3,20 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import tomllib
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 from tooling.doctor import run_doctor
 from tooling.hooks import run_hooks
-from tooling.manifest import load_manifest, resolve_mcps, venv_python
-from tooling.sync import run_sync
+from tooling.manifest import detect_platform, load_manifest, resolve_mcps, venv_python
+from tooling.sync import hermes_config_path, run_sync
 
 
 class ToolingTests(unittest.TestCase):
@@ -26,6 +27,11 @@ class ToolingTests(unittest.TestCase):
         self.home = self.root / "home"
         self.repo.mkdir()
         self.home.mkdir()
+        # Keep the test independent of profile settings on the host.
+        self.enterContext(patch.dict(os.environ, {
+            "CODEX_HOME": "", "CLAUDE_CONFIG_DIR": "", "LOCALAPPDATA": "",
+            "GOOGLE_TOKEN_DIR": "", "BING_WEBMASTER_API_KEY": "",
+        }))
 
         # Minimal manifest + fake .venv python for macOS mock
         (self.repo / "manifest.yaml").write_text(
@@ -103,7 +109,8 @@ mcp_servers:
         self.assertIn("google_data", claude_after["mcpServers"])
         self.assertIn("custom_user_tool", claude_after["mcpServers"])
 
-    def test_doctor_detects_drift_and_never_prints_secrets(self) -> None:
+    @patch("tooling.doctor.shutil.which", return_value="fixture-gh")
+    def test_doctor_detects_drift_and_never_prints_secrets(self, _which) -> None:
         secret = "SUPER_SECRET_BING_KEY_1234567890"
         (self.repo / ".env").write_text(f"BING_WEBMASTER_API_KEY={secret}\n", encoding="utf-8")
         # Create fake Google token
@@ -140,10 +147,11 @@ mcp_servers:
         settings = json.loads((self.home / ".claude" / "settings.json").read_text(encoding="utf-8"))
         self.assertEqual(len(settings["hooks"]["SessionStart"]), 1)
         cmd = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-        self.assertIn(f'PYTHONPATH="{self.repo}"', cmd)
         post_merge = git_hooks / "post-merge"
         self.assertTrue(post_merge.exists())
-        self.assertIn(f'PYTHONPATH="{self.repo}"', post_merge.read_text(encoding="utf-8"))
+        for command in (cmd, post_merge.read_text(encoding="utf-8")):
+            args = shlex.split(command, comments=True)
+            self.assertEqual(args[:3], [f"PYTHONPATH={self.repo}", str(venv_python(self.repo, "linux")), "-P"])
         if os.name != "nt":
             self.assertTrue(post_merge.stat().st_mode & 0o111)
 
@@ -185,10 +193,17 @@ mcp_servers:
         self.assertIn("[Codex] SKIP   maps_code_assist (in sync via 'maps-code-assist-mcp')", out1)
         self.assertIn("[Codex] ADD    openseo", out1)
 
-        # Second run must be a no-op
+        # Neither MCP config files nor their backups should change.
+        def mcp_snapshot():
+            configs = (codex_cfg, self.home / ".claude.json", self.home / ".gemini/config/mcp_config.json")
+            return {file: file.read_bytes() for path in configs
+                    for file in (path, *path.parent.glob(path.name + ".bak-*"))}
+
+        before = mcp_snapshot()
         buf2 = StringIO()
         with redirect_stdout(buf2):
             run_sync(repo_root=self.repo, plat="mac", home=self.home, apply=True)
+        self.assertEqual(mcp_snapshot(), before)
         out2 = buf2.getvalue()
         self.assertNotIn("ADD", out2)
         self.assertNotIn("UPDATE", out2)
@@ -236,18 +251,20 @@ instructions:
         with patch("tooling.doctor.shutil.which", side_effect=lambda c: f"/usr/bin/{c}" if c in ("cf", "gcloud") else None):
             def fake_run(cmd, **kwargs):
                 if "cf" in cmd[0]:
-                    return subprocess.CompletedProcess(cmd, 1, stdout="SECRET_TOKEN_123", stderr="not logged in")
+                    return subprocess.CompletedProcess(cmd, 1, stdout="SECRET_TOKEN_123", stderr="fixture stderr marker")
                 raise subprocess.TimeoutExpired(cmd, 5)
 
             with patch("tooling.doctor.subprocess.run", side_effect=fake_run):
                 buf = StringIO()
-                with redirect_stdout(buf):
+                err = StringIO()
+                with redirect_stdout(buf), redirect_stderr(err):
                     rc = run_doctor(repo_root=self.repo, plat="mac", home=self.home, verbose=True)
-                out = buf.getvalue()
+                out = buf.getvalue() + err.getvalue()
                 self.assertEqual(rc, 1)
                 self.assertIn("cli `cf` not authenticated", out)
                 self.assertIn("cli `gcloud` auth check timed out", out)
                 self.assertNotIn("SECRET_TOKEN_123", out)
+                self.assertNotIn("fixture stderr marker", out)
 
         # 3. Empty output when auth_expect_output=true fails; non-empty passes
         with patch("tooling.doctor.shutil.which", side_effect=lambda c: f"/usr/bin/{c}" if c in ("cf", "gcloud") else None):
@@ -261,7 +278,32 @@ instructions:
                 self.assertEqual(rc, 1)
                 self.assertIn("cli `gcloud` has no active account", buf.getvalue())
 
+            with patch("tooling.doctor.subprocess.run", return_value=subprocess.CompletedProcess(
+                [], 0, stdout="fixture account", stderr=""
+            )):
+                buf = StringIO()
+                with redirect_stdout(buf):
+                    rc = run_doctor(repo_root=self.repo, plat="mac", home=self.home, verbose=True)
+                self.assertEqual(rc, 0, msg=buf.getvalue())
+                self.assertIn("cli `gcloud`: authenticated", buf.getvalue())
+
+    def test_drift_instructions_use_bootstrapped_python(self) -> None:
+        for plat, python in (("linux", ".venv/bin/python"), ("win", r".\.venv\Scripts\python.exe")):
+            with self.subTest(plat=plat), redirect_stdout(StringIO()):
+                run_sync(repo_root=self.repo, plat=plat, home=self.home, apply=True)
+                text = (self.home / ".codex" / "AGENTS.md").read_text(encoding="utf-8")
+                self.assertIn(f"`{python} -m tooling doctor --quiet`", text)
+                buf = StringIO()
+                with patch("tooling.doctor._git_behind_count", return_value=(False, 2, "")), redirect_stdout(buf):
+                    run_doctor(repo_root=self.repo, plat=plat, home=self.home, quiet=True)
+                self.assertIn(f"`{python} -m tooling sync`", buf.getvalue())
+                self.assertNotIn("&& sync", buf.getvalue())
+
     def test_skill_sources_sync_conflict_and_doctor(self) -> None:
+        plat = detect_platform()
+        py = venv_python(self.repo, plat)
+        py.parent.mkdir(parents=True, exist_ok=True)
+        py.touch()
         skills_repo = self.root / "my-skills"
         skills_dir = skills_repo / "skills"
         (skills_dir / "team-one").mkdir(parents=True)
@@ -277,6 +319,7 @@ instructions:
 skill_sources:
   team:
     path: {skills_dir.as_posix()}
+    repo_root: {skills_repo.as_posix()}
     prefix: team-
     targets:
       - {target_a.as_posix()}
@@ -285,16 +328,16 @@ skill_sources:
 """.lstrip(),
             encoding="utf-8",
         )
-        hermes_cfg = self.home / ".hermes" / "config.yaml"
+        hermes_cfg = hermes_config_path(self.home, plat)
         hermes_cfg.parent.mkdir(parents=True, exist_ok=True)
         hermes_cfg.write_text("mcp_servers: {}\n", encoding="utf-8")
 
         # Dry-run writes nothing
-        run_sync(repo_root=self.repo, plat="mac", home=self.home, apply=False, skip_instructions=True)
+        run_sync(repo_root=self.repo, plat=plat, home=self.home, apply=False, skip_instructions=True)
         self.assertFalse((target_a / "team-one").exists())
 
         # Apply creates links for matching prefix only and updates Hermes external_dirs
-        run_sync(repo_root=self.repo, plat="mac", home=self.home, apply=True, skip_instructions=True)
+        run_sync(repo_root=self.repo, plat=plat, home=self.home, apply=True, skip_instructions=True)
         self.assertEqual((target_a / "team-one").resolve(), (skills_dir / "team-one").resolve())
         self.assertFalse((target_a / "other-two").exists())
         self.assertTrue((target_b / "team-one").exists())
@@ -302,21 +345,25 @@ skill_sources:
         # Second run is idempotent
         buf_idem = StringIO()
         with redirect_stdout(buf_idem):
-            run_sync(repo_root=self.repo, plat="mac", home=self.home, apply=True, skip_instructions=True)
+            run_sync(repo_root=self.repo, plat=plat, home=self.home, apply=True, skip_instructions=True)
         self.assertNotIn("LINK", buf_idem.getvalue())
         self.assertNotIn("ADD", buf_idem.getvalue())
 
         # Doctor passes cleanly
         buf = StringIO()
         with redirect_stdout(buf):
-            rc = run_doctor(repo_root=self.repo, plat="mac", home=self.home, verbose=True)
+            rc = run_doctor(repo_root=self.repo, plat=plat, home=self.home, verbose=True)
         self.assertEqual(rc, 0, msg=buf.getvalue())
 
         # Doctor detects missing link
-        (target_b / "team-one").unlink()
+        link = target_b / "team-one"
+        if plat == "win":
+            link.rmdir()  # Directory junction
+        else:
+            link.unlink()
         buf2 = StringIO()
         with redirect_stdout(buf2):
-            rc2 = run_doctor(repo_root=self.repo, plat="mac", home=self.home, quiet=True)
+            rc2 = run_doctor(repo_root=self.repo, plat=plat, home=self.home, quiet=True)
         self.assertEqual(rc2, 1)
         self.assertIn("skill_source `team`: missing link", buf2.getvalue())
 
@@ -325,7 +372,7 @@ skill_sources:
         conflict_dir.mkdir(parents=True)
         buf3 = StringIO()
         with redirect_stdout(buf3):
-            run_sync(repo_root=self.repo, plat="mac", home=self.home, apply=True, skip_instructions=True)
+            run_sync(repo_root=self.repo, plat=plat, home=self.home, apply=True, skip_instructions=True)
         self.assertIn("CONFLICT", buf3.getvalue())
         self.assertTrue(conflict_dir.is_dir() and not conflict_dir.is_symlink())
 

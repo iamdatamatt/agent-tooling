@@ -13,7 +13,9 @@ from typing import Any
 
 import yaml
 
-from .manifest import REPO_ROOT, detect_platform, discover_skills, load_env_file, load_manifest, resolve_mcps, resolve_skill_sources, venv_python
+from servers.local_env import load_env_file, token_base_dir
+
+from .manifest import REPO_ROOT, detect_platform, discover_skills, load_manifest, project_python_command, resolve_mcps, resolve_skill_sources, venv_python
 from .sync import _find_matching_server, _is_link_or_junction, _mcp_matches, _norm_dir, harness_paths, load_sync_state
 
 CACHE_FILE = ".doctor-cache.json"
@@ -25,68 +27,58 @@ def _git_behind_count(repo_root: Path, cache_path: Path | None = None, cache_key
     if not (repo_root / ".git").exists():
         return False, 0, "not a git repo"
 
-    dirty_r = subprocess.run(
-        ["git", "-C", str(repo_root), "status", "--porcelain"],
-        capture_output=True,
-        text=True,
-        timeout=3,
-    )
-    dirty = bool(dirty_r.stdout.strip())
+    def git(*args: str) -> str:
+        result = subprocess.run(
+            ["git", "-C", str(repo_root), *args], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=3, check=True,
+        )
+        return result.stdout.strip()
 
-    effective_cache = cache_path if cache_path is not None else (repo_root / CACHE_FILE)
+    cache = cache_path or repo_root / CACHE_FILE
     now = time.time()
-    cache_data: dict[str, Any] = {}
-    last_fetch = 0.0
-    if effective_cache.exists():
-        try:
-            cache_data = json.loads(effective_cache.read_text(encoding="utf-8"))
-            if isinstance(cache_data, dict):
-                last_fetch = float(cache_data.get(cache_key, 0))
-            else:
-                cache_data = {}
-        except Exception:
-            cache_data = {}
-            last_fetch = 0.0
+    try:
+        data = json.loads(cache.read_text(encoding="utf-8"))
+        last_fetch = float(data.get(cache_key, 0))
+    except (OSError, ValueError, TypeError, AttributeError):
+        data, last_fetch = {}, 0.0
 
-    if now - last_fetch > FETCH_TTL_SECONDS:
-        try:
-            subprocess.run(
-                ["git", "-C", str(repo_root), "fetch", "--quiet", "origin"],
-                capture_output=True,
-                text=True,
-                timeout=3,
-            )
-            cache_data[cache_key] = now
-            effective_cache.write_text(json.dumps(cache_data), encoding="utf-8")
-        except Exception:
-            pass
-
-    rev = subprocess.run(
-        ["git", "-C", str(repo_root), "rev-list", "--count", "HEAD..@{u}"],
-        capture_output=True,
-        text=True,
-        timeout=3,
-    )
-    behind = int(rev.stdout.strip()) if rev.returncode == 0 and rev.stdout.strip().isdigit() else 0
-    return dirty, behind, ""
+    dirty = False
+    try:
+        dirty = bool(git("status", "--porcelain"))
+        if not 0 <= now - last_fetch <= FETCH_TTL_SECONDS:
+            git("fetch", "--quiet", "origin")
+            data[cache_key] = now
+            try:
+                cache.write_text(json.dumps(data), encoding="utf-8")
+            except OSError:
+                pass  # The next check can fetch again.
+        return dirty, int(git("rev-list", "--count", "HEAD..@{u}")), ""
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return dirty, 0, "cannot verify Git status or upstream"
 
 
-def _read_harness_servers(name: str, path: Path) -> tuple[bool, dict[str, dict[str, Any]]]:
-    if not path.exists():
-        return False, {}
+def _read_harness_servers(name: str, path: Path) -> tuple[dict[str, Any], set[str] | None]:
     raw = path.read_text(encoding="utf-8")
-    if not raw.strip():
-        return True, {}
-    if name in ("claude", "agy"):
-        data = json.loads(raw)
-        return True, data.get("mcpServers") or {}
-    if name == "codex":
-        data = tomllib.loads(raw)
-        return True, data.get("mcp_servers") or {}
+    parse = {"codex": tomllib.loads, "hermes": yaml.safe_load}.get(name, json.loads)
+    data = parse(raw) if raw.strip() else {}
+    if not isinstance(data, dict):
+        raise ValueError("Invalid configuration")
+    servers = data.get("mcpServers" if name in ("claude", "agy") else "mcp_servers", {})
+    if not isinstance(servers, dict) or not all(
+        isinstance(k, str) and isinstance(v, dict) and isinstance(v.get("args", []), list)
+        for k, v in servers.items()
+    ):
+        raise ValueError("Invalid server mapping")
+    dirs = None
     if name == "hermes":
-        data = yaml.safe_load(raw) or {}
-        return True, data.get("mcp_servers") or {}
-    return False, {}
+        skills = data.get("skills") or {}
+        if not isinstance(skills, dict):
+            raise ValueError("Invalid skills")
+        paths = skills.get("external_dirs") or []
+        if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+            raise ValueError("Invalid external directories")
+        dirs = {_norm_dir(p) for p in paths}
+    return servers, dirs
 
 
 async def _smoke_test_stdio(command: str, args: list[str]) -> tuple[bool, str]:
@@ -101,7 +93,10 @@ async def _smoke_test_stdio(command: str, args: list[str]) -> tuple[bool, str]:
             return True, f"{len(tools.tools)} tools"
 
 
-def _check_auth(auth_spec: str | None, env_map: dict[str, str], home: Path) -> tuple[str | None, str | None]:
+def _check_auth(
+    auth_spec: str | None, env_map: dict[str, str], home: Path, repo_root: Path = REPO_ROOT,
+    preset: str = "ga4_gsc",
+) -> tuple[str | None, str | None]:
     """Return (error_issue, info_note)."""
     if not auth_spec:
         return None, None
@@ -109,17 +104,20 @@ def _check_auth(auth_spec: str | None, env_map: dict[str, str], home: Path) -> t
         return None, "requires one-time OAuth login per harness"
     if auth_spec.startswith("env:"):
         var = auth_spec.split(":", 1)[1]
-        val = os.environ.get(var) or env_map.get(var, "")
+        val = os.environ.get(var, "").strip() or env_map.get(var, "")
         if not val:
             return f"missing {var} in env or .env", None
         return None, None
     if auth_spec == "google_oauth":
-        base = Path(os.environ["GOOGLE_TOKEN_DIR"]) if os.environ.get("GOOGLE_TOKEN_DIR") else (home / ".config" / "agent-tooling" / "google")
-        tokens = sorted(base.glob("*/google_token.json")) if base.exists() else []
+        base = token_base_dir(repo_root, home)
+        tokens = [
+            p for p in base.glob("*/google_token.json")
+            if not p.parent.is_symlink() and not p.is_symlink() and p.is_file()
+        ]
         if not tokens:
-            return "Google OAuth not configured; run `python -m tooling auth google`", None
-        names = ", ".join(t.parent.name for t in tokens)
-        return None, f"{len(tokens)} account(s): {names}"
+            return (f"Google OAuth not configured. Run `python -m tooling auth google "
+                    f"--preset {preset} --client-secrets <path>`", None)
+        return None, f"{len(tokens)} account(s) configured"
     return None, None
 
 
@@ -148,8 +146,8 @@ def _check_cli_entry(item: dict[str, Any], check_auth: bool) -> tuple[str | None
         )
     except subprocess.TimeoutExpired:
         return f"cli `{name}` auth check timed out", None
-    except Exception as exc:
-        return f"cli `{name}` auth check error: {exc}", None
+    except Exception:
+        return f"cli `{name}` auth check error", None
 
     if r.returncode != 0:
         return f"cli `{name}` not authenticated", None
@@ -167,10 +165,10 @@ def run_doctor(
     smoke: bool = False,
 ) -> int:
     plat = plat or detect_platform()
+    paths = harness_paths(home, plat)
     home = home or Path.home()
     manifest = load_manifest(repo_root)
     mcps = resolve_mcps(manifest, repo_root=repo_root, plat=plat)
-    paths = harness_paths(home, plat)
     env_map = load_env_file(repo_root)
     state = load_sync_state(repo_root)
 
@@ -182,8 +180,13 @@ def run_doctor(
     if dirty:
         issues.append("repo has uncommitted changes")
     if behind > 0:
-        issues.append(f"repo is {behind} commit(s) behind origin (git pull && sync)")
-    if git_note and verbose:
+        issues.append(
+            f"repo is {behind} commit(s) behind origin "
+            f"(run `git pull`, then preview with `{project_python_command(plat)} -m tooling sync` from the repo)"
+        )
+    if git_note and git_note != "not a git repo":
+        issues.append(git_note)
+    elif git_note and verbose:
         infos.append(f"git: {git_note}")
 
     # 2. Venv check
@@ -192,18 +195,25 @@ def run_doctor(
         issues.append(f"missing .venv ({py}); run `python -m tooling bootstrap`")
 
     # 3. Harness config drift
+    hermes_ext_norm = None
     for h_name, h_path in paths.items():
-        present, servers = _read_harness_servers(h_name, h_path)
-        if not present:
+        try:
+            servers, external_dirs = _read_harness_servers(h_name, h_path)
+            if h_name == "hermes":
+                hermes_ext_norm = external_dirs
+        except FileNotFoundError:
             if h_name != "hermes" and verbose:
                 infos.append(f"{h_name}: config not found ({h_path})")
             continue
+        except (OSError, ValueError, TypeError, yaml.YAMLError, RuntimeError):
+            issues.append(f"{h_name}: unreadable or invalid configuration")
+            continue
         matched_keys: set[str] = set()
         for mcp_name, spec in mcps.items():
-            matched_name, cur = _find_matching_server(servers, mcp_name, spec)
+            matched_name, cur = _find_matching_server(servers, mcp_name, spec, hermes=h_name == "hermes")
             if cur is None:
                 issues.append(f"{h_name}: missing {mcp_name}")
-            elif not _mcp_matches(cur, spec):
+            elif not _mcp_matches(cur, spec, hermes=h_name == "hermes"):
                 issues.append(f"{h_name}: {mcp_name} config drifted")
             elif matched_name:
                 matched_keys.add(matched_name)
@@ -213,7 +223,8 @@ def run_doctor(
 
     # 4. Auth checks (presence only, never print secrets)
     for mcp_name, spec in mcps.items():
-        err, note = _check_auth(spec.get("auth_check"), env_map, home)
+        preset = "workspace" if mcp_name == "google_workspace" else "ga4_gsc"
+        err, note = _check_auth(spec.get("auth_check"), env_map, home, repo_root, preset)
         if err:
             issues.append(f"{mcp_name}: {err}")
         elif note and verbose:
@@ -231,13 +242,6 @@ def run_doctor(
 
     # 5b. Local/private skill sources (from manifest.local.yaml or manifest.yaml)
     skill_sources = resolve_skill_sources(manifest, home=home, plat=plat)
-    hermes_ext_norm: set[str] | None = None
-    if skill_sources and paths["hermes"].exists():
-        h_raw = paths["hermes"].read_text(encoding="utf-8")
-        h_data = yaml.safe_load(h_raw) or {}
-        h_ext = (h_data.get("skills") or {}).get("external_dirs") or []
-        hermes_ext_norm = {_norm_dir(p) for p in h_ext}
-
     cache_file = repo_root / CACHE_FILE
     for src_name, src in skill_sources.items():
         src_path: Path = src["path"]
@@ -251,6 +255,8 @@ def run_doctor(
                 cache_path=cache_file,
                 cache_key=f"skill_fetch:{src_name}",
             )
+            if _s_note and _s_note != "not a git repo":
+                issues.append(f"skill_source `{src_name}`: {_s_note}")
             if s_behind > 0:
                 issues.append(f"skill_source `{src_name}`: {s_behind} commit(s) behind origin (git pull)")
         skills = discover_skills(src)
@@ -276,8 +282,8 @@ def run_doctor(
                 ok, detail = asyncio.run(asyncio.wait_for(_smoke_test_stdio(spec["command"], spec["args"]), timeout=10))
                 if verbose and ok:
                     infos.append(f"smoke {mcp_name}: ok ({detail})")
-            except Exception as exc:
-                issues.append(f"smoke {mcp_name} failed: {exc}")
+            except Exception:
+                issues.append(f"smoke {mcp_name} failed")
 
     if verbose and state.get("last_sync"):
         infos.append(f"last sync: {state['last_sync']}")
