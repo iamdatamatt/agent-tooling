@@ -10,9 +10,9 @@ One canonical `manifest.yaml` for shared MCP servers and CLI instructions, synce
 
 ## Layout
 
-- `manifest.yaml` — Canonical shared MCP servers (`google_data`, `bing_webmaster`, `openseo`, `maps_code_assist`, `sonos`, `craft`) and CLI presence/auth conventions (`cf`, `gh`, `gcloud`, `rg`). Harness-specific skills and plugins are intentionally excluded.
+- `manifest.yaml` — Canonical shared MCP servers (`google_data`, `google_workspace`, `bing_webmaster`, `openseo`, `maps_code_assist`, `sonos`, `craft`) and CLI presence/auth conventions (`cf`, `gh`, `gcloud`, `rg`). Harness-specific skills and plugins are intentionally excluded.
 - `manifest.local.yaml.example` — Template for personal/machine-only MCP servers and local `skill_sources` (copy to `manifest.local.yaml`, gitignored).
-- `servers/` — Read-only stdio MCP servers (`google_data_mcp.py`, `bing_webmaster_mcp.py`).
+- `servers/` — Google Analytics, Search Console and Bing are read-only. The Workspace proxy can also send mail and change files or calendars with the appropriate OAuth grants. Writes require an explicit account.
 - `tooling/` — `bootstrap`, `sync`, `doctor`, `auth`, and `hooks` commands.
 - `docs/` — New-machine setup and onboarding guides.
 
@@ -47,7 +47,15 @@ On Windows, replace `.venv/bin/python` with `.venv/Scripts/python.exe`.
 ## Commands
 
 - `python -m tooling bootstrap [--upgrade]` — Create `.venv`, install `requirements.txt`, create `.env` if missing.
-- `python -m tooling sync [--apply] [--prune] [--skip-instructions]` — Sync `manifest.yaml` (+ `manifest.local.yaml`) to installed harnesses. Dry-run by default; creates timestamped `.bak-*` backups before writing. `--prune` removes only servers previously owned by `sync` (tracked in `.sync-state.json`).
+- `python -m tooling sync [--apply] [--prune] [--skip-instructions]` — Sync `manifest.yaml` (+ `manifest.local.yaml`) to installed harnesses. Dry-run by default; creates timestamped `.bak-*` backups before writing. `--prune` removes only unchanged servers created by sync in that profile. Legacy name-only records cannot establish ownership. Review those entries manually.
 - `python -m tooling doctor [--quiet] [--verbose] [--smoke]` — Check git status/behind-origin (5-min cached fetch), `.venv`, harness config drift, MCP auth presence, required CLI presence (`--verbose`/`--smoke` also run CLI auth probes), and optional stdio `initialize` + `tools/list`. Note: remote OAuth MCPs (`openseo`, `sonos`, `craft`) require a one-time interactive login per harness (`doctor` reports presence, not per-harness OAuth state).
-- `python -m tooling hooks {install|uninstall} [--apply]` — Wire `doctor --quiet` into Claude Code `SessionStart` and git `post-merge`/`post-checkout`. Harnesses without hook support get a reminder block in `AGENTS.md` / `GEMINI.md`.
-- `python -m tooling auth google [--account workspace] --client-secrets <file>` — Run local browser OAuth for read-only GA4 + Search Console scopes.
+- `python -m tooling hooks {install|uninstall} [--apply]` — Wire `doctor --quiet` into Claude Code `SessionStart` and git `post-merge`/`post-checkout`. Existing custom Git hooks are preserved. Harnesses without hook support get a reminder block in `AGENTS.md` / `GEMINI.md`.
+- `python -m tooling auth google [--account <name>] [--preset ga4_gsc|workspace|all] --client-secrets <file>` — The default `ga4_gsc` grants read-only access to Analytics and Search Console. Choose `workspace` for Workspace access including writes, or `all` for both sets. Signing in again replaces the saved credentials for that account. The names `auto` and `all` are reserved for routing.
+
+## Updating an installation
+
+Run the bootstrap script after pulling updates to install required packages. Preview sync before applying it. Reinstall managed hooks with `python -m tooling hooks install --apply` from the activated environment. Custom Git hooks are skipped.
+
+An explicit `--home` selects the target profile even when harness-specific configuration directories are exported. The option works before or after the subcommand. Google login files use `GOOGLE_TOKEN_DIR` from the process environment, then the repository's local `.env`, then the default per-user directory. Relative token directories resolve from the repository root. Keep login files outside shared directories.
+
+Rolling reports count both endpoints. A 28-day request covers 28 dates. For more results, pass `nextPageToken` as `page_token` to `ga4_list_properties` (or `--page-token` to the properties CLI), and `nextCursor` as `cursor` to `workspace_list_tools`. Workspace reads that fail on one or more accounts without a successful match return `status: "incomplete"` and `found: null` unless every account confirms absence.

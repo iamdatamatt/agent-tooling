@@ -1,8 +1,6 @@
 """Per-machine Google OAuth helper (GA4/GSC and Google Workspace MCP scopes)."""
 from __future__ import annotations
 
-import json
-import os
 from pathlib import Path
 
 GA4_GSC_SCOPES = [
@@ -42,6 +40,7 @@ SCOPES = GA4_GSC_SCOPES
 def run_auth_google(account: str = "workspace", client_secrets: str = "", preset: str = "ga4_gsc") -> int:
     try:
         from google_auth_oauthlib.flow import InstalledAppFlow
+        from servers.google_tokens import save_credentials, validate_account
     except ImportError:
         print(
             "Install `google-auth-oauthlib` in .venv to run the interactive browser OAuth flow, "
@@ -57,18 +56,15 @@ def run_auth_google(account: str = "workspace", client_secrets: str = "", preset
         print("Pass --client-secrets <path-to-client_secret.json> downloaded from Google Cloud Console.")
         return 1
 
-    base = (
-        Path(os.environ["GOOGLE_TOKEN_DIR"])
-        if os.environ.get("GOOGLE_TOKEN_DIR")
-        else (Path.home() / ".config" / "agent-tooling" / "google")
-    )
-    out = base / account / "google_token.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        validate_account(account)
+    except ValueError as exc:
+        print(exc)
+        return 1
 
     scopes = SCOPE_PRESETS[preset]
     flow = InstalledAppFlow.from_client_secrets_file(client_secrets, scopes)
     creds = flow.run_local_server(port=0)
-    out.write_text(creds.to_json(), encoding="utf-8")
-    data = json.loads(out.read_text(encoding="utf-8"))
-    print(f"Saved Google OAuth token for '{account}' (preset={preset}) to {out} (scopes: {len(data.get('scopes', scopes))}).")
+    save_credentials(account, creds)
+    print(f"Saved Google sign-in (preset={preset}).")
     return 0

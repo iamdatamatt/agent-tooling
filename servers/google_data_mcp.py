@@ -6,16 +6,16 @@ Uses plain REST via google_analytics.py (no grpc).
 from __future__ import annotations
 
 import json
-import sys
-from datetime import date, timedelta
-from pathlib import Path
+from datetime import date
 from typing import Any
 from urllib.parse import quote
 
 from mcp.server.mcpserver import MCPServer
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from google_analytics import session, split  # noqa: E402
+if __package__:
+    from .google_analytics import list_properties, request_json, rolling_dates, session, split
+else:
+    from google_analytics import list_properties, request_json, rolling_dates, session, split
 
 mcp = MCPServer("google-data")
 
@@ -37,12 +37,6 @@ VALID_GSC_OPERATORS = {
 }
 
 
-def _check_resp(resp) -> str:
-    if not resp.ok:
-        raise RuntimeError(f"Google API HTTP {resp.status_code}: {resp.text}")
-    return json.dumps(resp.json(), indent=2)
-
-
 def _parse_iso_date(value: str, label: str) -> date:
     try:
         return date.fromisoformat(value)
@@ -61,10 +55,9 @@ def _resolve_date_range(start_date: str, end_date: str, default_end: date) -> tu
 
 
 @mcp.tool()
-def ga4_list_properties(account: str = "workspace") -> str:
-    """List GA4 accounts and properties visible to the configured Google account."""
-    s = session(account)
-    return _check_resp(s.get("https://analyticsadmin.googleapis.com/v1beta/accountSummaries"))
+def ga4_list_properties(account: str = "workspace", page_token: str = "") -> str:
+    """List GA4 accounts and properties. Pass nextPageToken as page_token for the next page."""
+    return list_properties(session(account), page_token)
 
 
 @mcp.tool()
@@ -93,7 +86,7 @@ def ga4_report(
     if start_date or end_date:
         s_date, e_date = _resolve_date_range(start_date, end_date, date.today())
     else:
-        s_date, e_date = f"{days}daysAgo", "today"
+        s_date, e_date = rolling_dates(days)
 
     dim_list = split(dimensions)
     met_list = split(metrics)
@@ -140,7 +133,7 @@ def ga4_report(
 
     s = session(account)
     url = f"https://analyticsdata.googleapis.com/v1beta/properties/{property_id}:runReport"
-    return _check_resp(s.post(url, json=body))
+    return request_json(s.post, url, json=body)
 
 
 @mcp.tool()
@@ -159,14 +152,14 @@ def ga4_realtime(
         "limit": limit,
     }
     url = f"https://analyticsdata.googleapis.com/v1beta/properties/{property_id}:runRealtimeReport"
-    return _check_resp(s.post(url, json=body))
+    return request_json(s.post, url, json=body)
 
 
 @mcp.tool()
 def gsc_list_sites(account: str = "workspace") -> str:
     """List Google Search Console sites visible to the configured Google account."""
     s = session(account)
-    return _check_resp(s.get("https://www.googleapis.com/webmasters/v3/sites"))
+    return request_json(s.get, "https://www.googleapis.com/webmasters/v3/sites")
 
 
 @mcp.tool()
@@ -196,9 +189,7 @@ def gsc_query(
     if start_date or end_date:
         s_date, e_date = _resolve_date_range(start_date, end_date, date.today())
     else:
-        end = date.today() - timedelta(days=2)  # GSC lags ~2 days
-        start = end - timedelta(days=days)
-        s_date, e_date = start.isoformat(), end.isoformat()
+        s_date, e_date = rolling_dates(days, gsc=True)
 
     filters: list[dict[str, str]] = []
     if page_filter:
@@ -228,7 +219,7 @@ def gsc_query(
 
     s = session(account)
     url = f"https://www.googleapis.com/webmasters/v3/sites/{quote(site, safe='')}/searchAnalytics/query"
-    return _check_resp(s.post(url, json=body))
+    return request_json(s.post, url, json=body)
 
 
 if __name__ == "__main__":

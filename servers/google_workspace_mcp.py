@@ -10,7 +10,7 @@ Multi-account behavior is enforced in code:
     `account="all"`: query every configured account in parallel, return every
     account's results tagged with its account name.
   - ID-based reads (`get_*`, `read_*`, `download_*`) default to
-    `account="auto"`: try accounts in order and fall back on 404 / not found.
+    `account="auto"`: try accounts in order until a read succeeds.
   - Write / mutating tools require an explicit single account name so an agent
     cannot send mail or edit files under the wrong identity.
 
@@ -27,19 +27,20 @@ from __future__ import annotations
 
 import json
 import os
-import threading
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from pathlib import Path
 from typing import Any
 
 import requests
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
 from mcp.server.mcpserver import MCPServer
+
+if __package__:
+    from .google_tokens import read_credentials, token_base_dir, token_path, validate_account
+else:
+    from google_tokens import read_credentials, token_base_dir, token_path, validate_account
 
 mcp = MCPServer("google-workspace")
 
-DEFAULT_TOKEN_DIR = Path.home() / ".config" / "agent-tooling" / "google"
 HTTP_TIMEOUT_SECONDS = 30
 
 SERVICE_HOSTS: dict[str, str] = {
@@ -56,39 +57,42 @@ SERVICE_HOSTS: dict[str, str] = {
 
 FANOUT_PREFIXES = ("search_", "list_", "suggest_")
 FALLBACK_PREFIXES = ("get_", "read_", "download_")
-NOT_FOUND_MARKERS = ("not found", "404", "does not exist", "no such", "requested entity was not found")
-
-_token_locks: dict[str, threading.Lock] = {}
-_locks_guard = threading.Lock()
-
-
-def _get_lock(account: str) -> threading.Lock:
-    with _locks_guard:
-        if account not in _token_locks:
-            _token_locks[account] = threading.Lock()
-        return _token_locks[account]
+AUTH_HINT = (
+    "Run `python -m tooling auth google --account <name> "
+    "--preset workspace --client-secrets <path>`."
+)
 
 
-def token_base_dir() -> Path:
-    return Path(os.environ["GOOGLE_TOKEN_DIR"]) if os.environ.get("GOOGLE_TOKEN_DIR") else DEFAULT_TOKEN_DIR
+class WorkspaceError(RuntimeError):
+    """Safe for display across account boundaries."""
 
 
-def token_path(account: str) -> Path:
-    return token_base_dir() / account / "google_token.json"
+class ResourceMissing(WorkspaceError):
+    """The remote service reported a missing resource."""
 
 
 def discover_accounts() -> list[str]:
     override = os.environ.get("GOOGLE_ACCOUNTS", "").strip()
     if override:
-        return [a.strip() for a in override.split(",") if a.strip()]
-    base = token_base_dir()
-    if not base.exists():
-        return []
-    accounts = [
-        p.name
-        for p in sorted(base.iterdir())
-        if p.is_dir() and (p / "google_token.json").is_file()
-    ]
+        names = (validate_account(a.strip()) for a in override.split(",") if a.strip())
+        return list(dict.fromkeys(names))
+    try:
+        base = token_base_dir()
+        if not base.exists():
+            return []
+        return [
+            validate_account(p.name)
+            for p in sorted(base.iterdir())
+            if p.is_dir() and (p / "google_token.json").is_file()
+        ]
+    except OSError:
+        raise WorkspaceError("Cannot inspect Google accounts.") from None
+
+
+def _configured_accounts() -> list[str]:
+    accounts = discover_accounts()
+    if not accounts:
+        raise WorkspaceError(f"No Google accounts configured. {AUTH_HINT}")
     return accounts
 
 
@@ -96,10 +100,10 @@ def endpoint_url(service: str, endpoint: str | None = None) -> str:
     svc = service.strip().lower()
     if svc not in SERVICE_HOSTS:
         valid = ", ".join(sorted(SERVICE_HOSTS))
-        raise ValueError(f"Unknown service '{service}'. Valid services: {valid}")
+        raise ValueError(f"Unknown service. Valid services: {valid}")
     ep = (endpoint or os.environ.get("GOOGLE_MCP_ENDPOINT") or "v1self").strip().lstrip("/")
     if ep not in ("v1", "v1self"):
-        raise ValueError(f"Invalid endpoint '{ep}'. Expected 'v1' or 'v1self'.")
+        raise ValueError("Invalid endpoint. Expected 'v1' or 'v1self'.")
     # People API MCP server only exposes /mcp/v1.
     if svc == "people":
         ep = "v1"
@@ -107,38 +111,44 @@ def endpoint_url(service: str, endpoint: str | None = None) -> str:
 
 
 def _access_token(account: str) -> str:
-    with _get_lock(account):
-        path = token_path(account)
-        if not path.exists():
-            raise FileNotFoundError(
-                f"Google OAuth token not found for account '{account}' at {path}. "
-                f"Run `python -m tooling auth google --account {account} --preset workspace`."
-            )
-        creds = Credentials.from_authorized_user_file(str(path))
-        if not creds.valid or creds.expired or not creds.token:
-            creds.refresh(Request())
-            path.write_text(creds.to_json(), encoding="utf-8")
-        if not creds.token:
-            raise RuntimeError(f"Failed to obtain access token for account '{account}'.")
-        return creds.token
+    try:
+        token = read_credentials(account).token
+    except FileNotFoundError:
+        raise WorkspaceError(f"Google OAuth token missing. {AUTH_HINT}") from None
+    except Exception:
+        raise WorkspaceError("Could not load or refresh Google credentials.") from None
+    if not token:
+        raise WorkspaceError("Failed to obtain Google access token.")
+    return token
 
 
-def _parse_mcp_response(resp: requests.Response) -> dict[str, Any]:
+def _parse_mcp_response(resp: requests.Response, request_id: int = 1) -> dict[str, Any]:
     ctype = (resp.headers.get("Content-Type") or "").lower()
     text = resp.text or ""
-    if "text/event-stream" in ctype or text.lstrip().startswith("event:") or text.lstrip().startswith("data:"):
-        data_lines = [line[5:].strip() for line in text.splitlines() if line.startswith("data:")]
-        for line in reversed(data_lines):
-            if line and line != "[DONE]":
-                try:
-                    return json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-        raise RuntimeError(f"Malformed SSE response from Google MCP (HTTP {resp.status_code}).")
-    try:
-        return resp.json()
-    except ValueError as exc:
-        raise RuntimeError(f"Non-JSON response from Google MCP (HTTP {resp.status_code}).") from exc
+    if "text/event-stream" in ctype or text.lstrip().startswith(("event:", "data:")):
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        events = (
+            "\n".join(line[5:].removeprefix(" ") for line in event.split("\n") if line.startswith("data:"))
+            for event in text.split("\n\n")
+        )
+    else:
+        events = (text,)
+    for event in events:
+        if not event or event == "[DONE]":
+            continue
+        try:
+            data = json.loads(event)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and data.get("id") == request_id and (
+            isinstance(data.get("result"), dict) or data.get("error") is not None
+        ):
+            return data
+    raise WorkspaceError("Google MCP response lacked a valid reply for this request.")
+
+
+def _missing(error: Any) -> bool:
+    return bool(re.search(r"\b(?:404|not[ _]found|does not exist|no such)\b", json.dumps(error), re.I))
 
 
 def _rpc_call(service: str, account: str, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -152,17 +162,24 @@ def _rpc_call(service: str, account: str, method: str, params: dict[str, Any] | 
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
     }
-    resp = requests.post(url, headers=headers, json=payload, timeout=HTTP_TIMEOUT_SECONDS)
+    try:
+        resp = requests.post(url, headers=headers, json=payload, timeout=HTTP_TIMEOUT_SECONDS)
+    except requests.RequestException:
+        raise WorkspaceError("Google MCP request failed.") from None
     if resp.status_code >= 400:
-        snippet = (resp.text or "")[:400].replace(token, "[REDACTED]")
-        raise RuntimeError(f"Google MCP HTTP {resp.status_code} ({service}/{account}): {snippet}")
-    data = _parse_mcp_response(resp)
-    if "error" in data and data["error"] is not None:
-        err = data["error"]
-        msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
-        code = err.get("code", "") if isinstance(err, dict) else ""
-        raise RuntimeError(f"Google MCP error {code} ({service}/{account}): {msg}".strip())
-    return data.get("result", {})
+        error = ResourceMissing if resp.status_code == 404 else WorkspaceError
+        raise error(f"Google MCP HTTP {resp.status_code} [REDACTED]")
+    data = _parse_mcp_response(resp, payload["id"])
+    if data.get("error") is not None:
+        if _missing(data["error"]):
+            raise ResourceMissing("Google MCP resource not found.")
+        raise WorkspaceError("Google MCP error [REDACTED]")
+    result = data["result"]
+    if result.get("isError"):
+        # Keep tool failures in-band for callers without sharing the upstream body.
+        message = "Resource not found" if _missing(result) else "Google tool failed [REDACTED]"
+        return {"isError": True, "content": [{"type": "text", "text": message}]}
+    return result
 
 
 def _classify_tool(tool: str) -> str:
@@ -173,18 +190,6 @@ def _classify_tool(tool: str) -> str:
     if t.startswith(FALLBACK_PREFIXES):
         return "fallback"
     return "write"
-
-
-def _is_not_found_error(exc: Exception) -> bool:
-    msg = str(exc).lower()
-    return any(marker in msg for marker in NOT_FOUND_MARKERS)
-
-
-def _is_tool_error_not_found(result: dict[str, Any]) -> bool:
-    if not isinstance(result, dict) or not result.get("isError"):
-        return False
-    blob = json.dumps(result).lower()
-    return any(marker in blob for marker in NOT_FOUND_MARKERS)
 
 
 def _parse_arguments(arguments_json: str) -> dict[str, Any]:
@@ -203,9 +208,11 @@ def workspace_accounts() -> str:
     accounts = discover_accounts()
     ep = (os.environ.get("GOOGLE_MCP_ENDPOINT") or "v1self").strip()
     items = []
-    for acct in accounts:
-        path = token_path(acct)
-        items.append({"account": acct, "token_present": path.is_file()})
+    try:
+        for acct in accounts:
+            items.append({"account": acct, "token_present": token_path(acct).is_file()})
+    except OSError:
+        raise WorkspaceError("Cannot inspect Google accounts.") from None
     return json.dumps(
         {
             "endpoint": ep,
@@ -217,18 +224,13 @@ def workspace_accounts() -> str:
 
 
 @mcp.tool()
-def workspace_list_tools(service: str, account: str = "") -> str:
-    """List live tool names and schemas from an official Google Workspace MCP server."""
-    accounts = discover_accounts()
-    if not accounts:
-        raise RuntimeError(
-            f"No Google accounts found under {token_base_dir()}. "
-            "Run `python -m tooling auth google --account <name> --preset workspace`."
-        )
+def workspace_list_tools(service: str, account: str = "", cursor: str = "") -> str:
+    """List Workspace tools. Pass nextCursor as cursor to retrieve the next page."""
+    accounts = _configured_accounts()
     target = account.strip() or accounts[0]
     if target not in accounts:
-        raise ValueError(f"Unknown account '{target}'. Available: {', '.join(accounts)}")
-    result = _rpc_call(service, target, "tools/list")
+        raise ValueError("Unknown account. Use workspace_accounts to list configured accounts.")
+    result = _rpc_call(service, target, "tools/list", {"cursor": cursor} if cursor else None)
     return json.dumps({"service": service, "account": target, "endpoint": endpoint_url(service), "result": result}, indent=2)
 
 
@@ -243,16 +245,10 @@ def workspace_call(
 
     - Search/list/suggest tools default to fanning out across ALL configured accounts
       in parallel and returning results tagged by account.
-    - Get/read/download tools default to trying accounts in order and falling back
-      on not-found errors.
+    - Get/read/download tools default to trying accounts in order until a read succeeds.
     - Write/mutating tools REQUIRE an explicit single account name.
     """
-    accounts = discover_accounts()
-    if not accounts:
-        raise RuntimeError(
-            f"No Google accounts found under {token_base_dir()}. "
-            "Run `python -m tooling auth google --account <name> --preset workspace`."
-        )
+    accounts = _configured_accounts()
 
     args = _parse_arguments(arguments_json)
     kind = _classify_tool(tool)
@@ -262,12 +258,12 @@ def workspace_call(
         if kind == "write":
             raise ValueError(
                 f"Write tool '{tool}' requires an explicit account name. "
-                f"Pass account= one of: {', '.join(accounts)}."
+                "Use workspace_accounts to list configured accounts."
             )
         strategy = "fanout" if (requested == "all" or kind == "fanout") else "fallback"
     else:
         if account.strip() not in accounts:
-            raise ValueError(f"Unknown account '{account}'. Available: {', '.join(accounts)}")
+            raise ValueError("Unknown account. Use workspace_accounts to list configured accounts.")
         result = _rpc_call(service, account.strip(), "tools/call", {"name": tool, "arguments": args})
         return json.dumps({"service": service, "tool": tool, "account": account.strip(), "result": result}, indent=2)
 
@@ -284,7 +280,8 @@ def workspace_call(
                     res = fut.result()
                     outcomes.append({"account": acct, "ok": not bool(res.get("isError")), "result": res})
                 except Exception as exc:
-                    outcomes.append({"account": acct, "ok": False, "error": str(exc)})
+                    message = str(exc) if isinstance(exc, WorkspaceError) else "Workspace request failed."
+                    outcomes.append({"account": acct, "ok": False, "error": message})
         # Preserve deterministic account order
         order = {acct: i for i, acct in enumerate(accounts)}
         outcomes.sort(key=lambda x: order[x["account"]])
@@ -301,36 +298,37 @@ def workspace_call(
 
     # Sequential fallback for get_/read_/download_
     errors: list[dict[str, str]] = []
-    for acct in accounts:
+    all_missing = True
+    for index, acct in enumerate(accounts):
         try:
             res = _rpc_call(service, acct, "tools/call", {"name": tool, "arguments": args})
-            if _is_tool_error_not_found(res):
-                errors.append({"account": acct, "error": "not found"})
-                continue
-            return json.dumps(
-                {
-                    "service": service,
-                    "tool": tool,
-                    "strategy": "fallback",
-                    "account": acct,
-                    "accounts_checked": accounts[: accounts.index(acct) + 1],
-                    "result": res,
-                },
-                indent=2,
-            )
         except Exception as exc:
-            if _is_not_found_error(exc):
-                errors.append({"account": acct, "error": str(exc)})
-                continue
-            # Non-404 errors (e.g. missing scope on one account) still fall through
-            # so a second account with access can answer; surfaced if all fail.
-            errors.append({"account": acct, "error": str(exc)})
+            missing = isinstance(exc, ResourceMissing)
+            message = str(exc) if isinstance(exc, WorkspaceError) else "Workspace request failed."
+        else:
+            if not res.get("isError"):
+                return json.dumps(
+                    {
+                        "service": service,
+                        "tool": tool,
+                        "strategy": "fallback",
+                        "account": acct,
+                        "accounts_checked": accounts[: index + 1],
+                        "result": res,
+                    },
+                    indent=2,
+                )
+            missing = _missing(res)
+            message = "Resource not found" if missing else "Google tool failed."
+        all_missing = all_missing and missing
+        errors.append({"account": acct, "error": message})
     return json.dumps(
         {
             "service": service,
             "tool": tool,
             "strategy": "fallback",
-            "found": False,
+            "found": False if all_missing else None,
+            "status": "not_found" if all_missing else "incomplete",
             "accounts_checked": accounts,
             "errors": errors,
         },

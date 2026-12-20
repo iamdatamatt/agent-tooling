@@ -19,6 +19,10 @@ class GoogleWorkspaceMcpTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.tok_dir = Path(self.tmp.name)
+        self.enterContext(patch.dict(os.environ, {
+            "GOOGLE_TOKEN_DIR": str(self.tok_dir),
+            "GOOGLE_ACCOUNTS": "",
+        }))
         for acct in ("personal", "workspace"):
             p = self.tok_dir / acct / "google_token.json"
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -28,11 +32,9 @@ class GoogleWorkspaceMcpTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_discover_accounts_and_override(self) -> None:
-        with patch.dict(os.environ, {"GOOGLE_TOKEN_DIR": str(self.tok_dir)}, clear=False):
-            os.environ.pop("GOOGLE_ACCOUNTS", None)
-            self.assertEqual(gws.discover_accounts(), ["personal", "workspace"])
+        self.assertEqual(gws.discover_accounts(), ["personal", "workspace"])
 
-        with patch.dict(os.environ, {"GOOGLE_TOKEN_DIR": str(self.tok_dir), "GOOGLE_ACCOUNTS": "workspace, personal"}, clear=False):
+        with patch.dict(os.environ, {"GOOGLE_ACCOUNTS": "workspace, personal"}):
             self.assertEqual(gws.discover_accounts(), ["workspace", "personal"])
 
     def test_endpoint_url_and_people_override(self) -> None:
@@ -62,9 +64,8 @@ class GoogleWorkspaceMcpTests(unittest.TestCase):
                 return {"content": [{"type": "text", "text": "found in personal"}]}
             raise RuntimeError("HTTP 403 insufficient scope")
 
-        with patch.dict(os.environ, {"GOOGLE_TOKEN_DIR": str(self.tok_dir)}, clear=False):
-            with patch.object(gws, "_rpc_call", side_effect=fake_rpc):
-                raw = gws.workspace_call("gmail", "search_threads", '{"query":"invoice"}')
+        with patch.object(gws, "_rpc_call", side_effect=fake_rpc):
+            raw = gws.workspace_call("gmail", "search_threads", '{"query":"invoice"}')
 
         data = json.loads(raw)
         self.assertEqual(data["strategy"], "fanout")
@@ -84,9 +85,8 @@ class GoogleWorkspaceMcpTests(unittest.TestCase):
                 raise RuntimeError("Google MCP HTTP 404 (gmail/personal): Not Found")
             return {"content": [{"type": "text", "text": "hello from workspace"}]}
 
-        with patch.dict(os.environ, {"GOOGLE_TOKEN_DIR": str(self.tok_dir)}, clear=False):
-            with patch.object(gws, "_rpc_call", side_effect=fake_rpc):
-                raw = gws.workspace_call("gmail", "get_message", '{"messageId":"abc"}')
+        with patch.object(gws, "_rpc_call", side_effect=fake_rpc):
+            raw = gws.workspace_call("gmail", "get_message", '{"messageId":"abc"}')
 
         data = json.loads(raw)
         self.assertEqual(calls, ["personal", "workspace"])
@@ -98,9 +98,8 @@ class GoogleWorkspaceMcpTests(unittest.TestCase):
         def fake_rpc(service, account, method, params=None):
             return {"isError": True, "content": [{"type": "text", "text": "Entity was not found"}]}
 
-        with patch.dict(os.environ, {"GOOGLE_TOKEN_DIR": str(self.tok_dir)}, clear=False):
-            with patch.object(gws, "_rpc_call", side_effect=fake_rpc):
-                raw = gws.workspace_call("drive", "read_file_content", '{"fileId":"missing"}')
+        with patch.object(gws, "_rpc_call", side_effect=fake_rpc):
+            raw = gws.workspace_call("drive", "read_file_content", '{"fileId":"missing"}')
 
         data = json.loads(raw)
         self.assertFalse(data["found"])
@@ -108,16 +107,15 @@ class GoogleWorkspaceMcpTests(unittest.TestCase):
         self.assertEqual(len(data["errors"]), 2)
 
     def test_write_tool_requires_explicit_account(self) -> None:
-        with patch.dict(os.environ, {"GOOGLE_TOKEN_DIR": str(self.tok_dir)}, clear=False):
-            for bad_acct in ("auto", "all", ""):
-                with self.assertRaises(ValueError):
-                    gws.workspace_call("gmail", "create_draft", '{}', account=bad_acct)
+        for bad_acct in ("auto", "all", ""):
+            with self.assertRaises(ValueError):
+                gws.workspace_call("gmail", "create_draft", '{}', account=bad_acct)
 
-            with patch.object(gws, "_rpc_call", return_value={"draftId": "d1"}) as mock_rpc:
-                raw = gws.workspace_call("gmail", "create_draft", '{}', account="workspace")
-            data = json.loads(raw)
-            self.assertEqual(data["account"], "workspace")
-            mock_rpc.assert_called_once_with("gmail", "workspace", "tools/call", {"name": "create_draft", "arguments": {}})
+        with patch.object(gws, "_rpc_call", return_value={"draftId": "d1"}) as mock_rpc:
+            raw = gws.workspace_call("gmail", "create_draft", '{}', account="workspace")
+        data = json.loads(raw)
+        self.assertEqual(data["account"], "workspace")
+        mock_rpc.assert_called_once_with("gmail", "workspace", "tools/call", {"name": "create_draft", "arguments": {}})
 
     def test_rpc_call_redacts_token_on_http_error(self) -> None:
         secret_tok = "ya29.SUPER_SECRET_ACCESS_TOKEN"

@@ -6,7 +6,7 @@ import platform as std_platform
 from pathlib import Path
 from typing import Any
 
-import yaml
+from servers.local_env import load_env_file
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -29,18 +29,9 @@ def venv_python(repo_root: Path = REPO_ROOT, plat: str | None = None) -> Path:
     return repo_root / ".venv" / "bin" / "python"
 
 
-def load_env_file(repo_root: Path = REPO_ROOT) -> dict[str, str]:
-    env_file = repo_root / ".env"
-    values: dict[str, str] = {}
-    if not env_file.exists():
-        return values
-    for line in env_file.read_text(encoding="utf-8").splitlines():
-        s = line.strip()
-        if not s or s.startswith("#") or "=" not in s:
-            continue
-        k, v = s.split("=", 1)
-        values[k.strip()] = v.strip().strip("\"'")
-    return values
+def project_python_command(plat: str) -> str:
+    """Interpreter to show in instructions run from the repository root."""
+    return r".\.venv\Scripts\python.exe" if plat == "win" else ".venv/bin/python"
 
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -54,12 +45,18 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 
 
 def load_manifest(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
+    import yaml
+
     base_path = repo_root / "manifest.yaml"
     data = yaml.safe_load(base_path.read_text(encoding="utf-8")) or {}
     local_path = repo_root / "manifest.local.yaml"
     if local_path.exists():
         local_data = yaml.safe_load(local_path.read_text(encoding="utf-8")) or {}
+        if local_data.get("mcp_servers") is None:
+            local_data.pop("mcp_servers", None)
         data = _deep_merge(data, local_data)
+    if not isinstance(data.get("mcp_servers", {}), dict):
+        raise ValueError("Expected a server mapping in the manifest.")
     return data
 
 
@@ -120,6 +117,8 @@ def default_skill_targets(plat: str) -> list[str]:
 
 
 def _expand_path(raw: str, base: Path) -> Path:
+    if raw == "~" or raw.startswith(("~/", "~\\")):
+        return base / raw[2:]
     p = Path(str(raw)).expanduser()
     if p.is_absolute():
         return p

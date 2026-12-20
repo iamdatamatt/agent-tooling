@@ -11,6 +11,8 @@ manifest.local.yaml
 *credentials*.json
 *client_secret*.json
 google-accounts/
+.login-*
+.login.lock
 
 # Backups & runtime
 *.bak-*

@@ -1,0 +1,157 @@
+"""CLI regressions exercised with temporary profiles and no live services."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from unittest.mock import patch
+
+from tooling.__main__ import main
+from tooling.doctor import _git_behind_count, run_doctor
+from tooling.hooks import run_hooks
+from tooling.manifest import REPO_ROOT, load_manifest, resolve_mcps, venv_python
+
+
+class CliRegressionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.home = root / "home"
+        self.repo = root / "repo"
+        self.home.mkdir()
+        self.repo.mkdir()
+        self.enterContext(patch.dict(os.environ, {
+            "CODEX_HOME": "", "CLAUDE_CONFIG_DIR": "", "LOCALAPPDATA": "",
+            "GOOGLE_TOKEN_DIR": "", "BING_WEBMASTER_API_KEY": "",
+        }))
+
+    def test_bootstrap_help_without_site_packages(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "-E", "-S", "-m", "tooling", "bootstrap", "--help"],
+            cwd=REPO_ROOT, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--upgrade", result.stdout)
+
+    def test_common_options_before_and_after_sync(self) -> None:
+        options = ["--home", str(self.home), "--repo-root", str(self.repo), "--platform", "wsl"]
+        for argv in ([*options, "sync"], ["sync", *options], [*options[:2], "sync", *options[2:]]):
+            with self.subTest(argv=argv), patch("tooling.sync.run_sync", return_value=0) as sync:
+                self.assertEqual(main(argv), 0)
+                sync.assert_called_once_with(
+                    repo_root=self.repo, home=self.home, plat="wsl",
+                    apply=False, prune=False, skip_instructions=False,
+                )
+
+    def test_git_hooks_preserve_existing_user_scripts(self) -> None:
+        hooks = self.repo / ".git" / "hooks"
+        hooks.mkdir(parents=True)
+        scripts = {
+            hooks / name: f"#!/bin/sh\necho custom-{name}\n".encode()
+            for name in ("post-merge", "post-checkout")
+        }
+        for path, script in scripts.items():
+            path.write_bytes(script)
+        for action in ("install", "uninstall"):
+            with self.subTest(action=action), redirect_stdout(StringIO()):
+                run_hooks(action, repo_root=self.repo, plat="linux", home=self.home, apply=True)
+                for path, script in scripts.items():
+                    self.assertEqual(path.read_bytes(), script)
+
+    def test_git_uninstall_only_removes_unmodified_legacy_scripts(self) -> None:
+        hooks = self.repo / ".git" / "hooks"
+        hooks.mkdir(parents=True)
+        py = venv_python(self.repo, "linux")
+        legacy = (
+            "#!/bin/sh\n# agent-tooling drift check\n"
+            f'PYTHONPATH="{self.repo}" "{py}" -m tooling doctor --quiet || true\n'
+        ).encode()
+        edited = legacy + b"echo custom action\n"
+        (hooks / "post-merge").write_bytes(legacy)
+        (hooks / "post-checkout").write_bytes(edited)
+        with redirect_stdout(StringIO()):
+            run_hooks("uninstall", repo_root=self.repo, plat="linux", home=self.home, apply=True)
+        self.assertFalse((hooks / "post-merge").exists())
+        self.assertEqual((hooks / "post-checkout").read_bytes(), edited)
+
+    def test_claude_hooks_keep_neighboring_actions_and_matchers(self) -> None:
+        settings = self.home / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        py = venv_python(self.repo, "linux")
+        legacy = {"type": "command", "command": f'PYTHONPATH="{self.repo}" "{py}" -m tooling doctor --quiet'}
+        before = {"type": "command", "command": "echo starting"}
+        after = {"type": "command", "command": "echo tooling doctor"}
+        group = {"matcher": "startup", "hooks": [before, legacy, after]}
+        settings.write_text(json.dumps({"hooks": {"SessionStart": [group]}}), encoding="utf-8")
+
+        for action in ("install", "install", "uninstall"):
+            with self.subTest(action=action), redirect_stdout(StringIO()):
+                run_hooks(action, repo_root=self.repo, plat="linux", home=self.home, apply=True)
+                groups = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
+                self.assertIn({"matcher": "startup", "hooks": [before, after]}, groups)
+                self.assertEqual(sum(len(g["hooks"]) for g in groups), 2 if action == "uninstall" else 3)
+
+    def test_doctor_continues_after_malformed_harness_config(self) -> None:
+        py = venv_python(self.repo, "linux")
+        py.parent.mkdir(parents=True)
+        py.touch()
+        (self.repo / "manifest.yaml").write_text(
+            "mcp_servers:\n  fixture: {url: 'https://example.org/mcp'}\n"
+            "skill_sources:\n  team: {path: missing, repo_root: missing}\n", encoding="utf-8",
+        )
+        agy = self.home / ".gemini" / "config" / "mcp_config.json"
+        agy.parent.mkdir(parents=True)
+        agy.write_text("{}", encoding="utf-8")
+        for name, relative, invalid in (
+            ("claude", ".claude.json", '{"fixture-marker":'),
+            ("codex", ".codex/config.toml", "[fixture-marker"),
+            ("hermes", ".hermes/config.yaml", "fixture-marker: ["),
+        ):
+            with self.subTest(name=name):
+                path = self.home / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(invalid, encoding="utf-8")
+                output = StringIO()
+                try:
+                    with redirect_stdout(output), redirect_stderr(output):
+                        rc = run_doctor(repo_root=self.repo, plat="linux", home=self.home, quiet=True)
+                finally:
+                    path.unlink()
+                message = output.getvalue()
+                self.assertEqual(rc, 1)
+                self.assertEqual(len(message.splitlines()), 1, message)
+                self.assertIn(name, message)
+                self.assertIn("agy: missing fixture", message)
+                self.assertNotIn("fixture-marker", message)
+
+    def test_git_fetch_retries_failure_then_caches_success(self) -> None:
+        (self.repo / ".git").mkdir()
+        fetches = []
+
+        def fake_git(cmd, **kwargs):
+            if "fetch" in cmd:
+                fetches.append(cmd)
+                if len(fetches) == 1:
+                    if kwargs.get("check"):
+                        raise subprocess.CalledProcessError(1, cmd)
+                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="offline")
+            return subprocess.CompletedProcess(cmd, 0, stdout="0" if "rev-list" in cmd else "", stderr="")
+
+        with patch("tooling.doctor.subprocess.run", side_effect=fake_git):
+            for expected in (1, 2, 2):
+                _git_behind_count(self.repo)
+                self.assertEqual(len(fetches), expected)
+
+    def test_copying_local_manifest_example_preserves_default_servers(self) -> None:
+        shutil.copyfile(REPO_ROOT / "manifest.yaml", self.repo / "manifest.yaml")
+        defaults = resolve_mcps(load_manifest(self.repo), repo_root=self.repo, plat="linux")
+        self.assertTrue(defaults)
+        shutil.copyfile(REPO_ROOT / "manifest.local.yaml.example", self.repo / "manifest.local.yaml")
+        actual = resolve_mcps(load_manifest(self.repo), repo_root=self.repo, plat="linux")
+        self.assertEqual(actual, defaults)

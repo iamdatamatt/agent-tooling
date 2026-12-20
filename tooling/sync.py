@@ -6,302 +6,283 @@ Windows, WSL, macOS, and Linux, with --platform and --home overrides for testing
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
+import tempfile
 import tomllib
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import yaml
 
-from .manifest import REPO_ROOT, detect_platform, discover_skills, load_manifest, resolve_mcps, resolve_skill_sources
+from .manifest import REPO_ROOT, detect_platform, discover_skills, load_manifest, project_python_command, resolve_mcps, resolve_skill_sources
 
 MARKER_START = "<!-- agent-tooling-sync:start -->"
 MARKER_END = "<!-- agent-tooling-sync:end -->"
 STATE_FILE = ".sync-state.json"
 
 
+class ConnectionConflict(ValueError):
+    """A connection change needs manual review before sync can continue."""
+
+
 def norm_url(url: str) -> str:
-    return url.strip().rstrip("/").lower()
+    parts = urlsplit(url.strip())
+    userinfo, sep, host = parts.netloc.rpartition("@")
+    return urlunsplit((parts.scheme, userinfo + sep + host.lower(), parts.path, parts.query, parts.fragment))
 
 
 def backup_file(path: Path) -> Path | None:
-    if path.exists() and path.stat().st_size > 0:
-        ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-        bak = path.with_name(f"{path.name}.bak-{ts}")
-        shutil.copy2(path, bak)
-        return bak
-    return None
+    if not path.exists() or not path.stat().st_size:
+        return None
+    ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f"{path.name}.bak-{ts}-", delete=False) as tmp:
+        bak = Path(tmp.name)
+    shutil.copy2(path, bak)
+    return bak
 
 
 def load_sync_state(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
     p = repo_root / STATE_FILE
     if p.exists():
         try:
-            return json.loads(p.read_text(encoding="utf-8"))
+            state = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(state, dict):
+                return state
         except json.JSONDecodeError:
             pass
-    return {"owned_mcps": [], "last_sync": None}
+    return {}
 
 
-def save_sync_state(owned_mcps: list[str], repo_root: Path = REPO_ROOT) -> None:
+def _fingerprint(value: Any) -> str:
+    # Keep config paths, URLs, environment settings and arguments out of sync state.
+    encoded = json.dumps(value, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def save_sync_state(state: dict[str, Any], repo_root: Path) -> None:
     p = repo_root / STATE_FILE
-    payload = {
-        "owned_mcps": sorted(set(owned_mcps)),
-        "last_sync": dt.datetime.now(dt.timezone.utc).isoformat(),
-    }
-    p.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    p.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
 
 
-def hermes_config_path(home: Path, plat: str) -> Path:
+def hermes_config_path(home: Path, plat: str, *, use_env: bool = True) -> Path:
     if plat == "win":
         local_app = os.environ.get("LOCALAPPDATA")
-        if local_app and home == Path.home():
+        if use_env and local_app and home == Path.home():
             return Path(local_app) / "hermes" / "config.yaml"
         return home / "AppData" / "Local" / "hermes" / "config.yaml"
     return home / ".hermes" / "config.yaml"
 
 
-def harness_paths(home: Path, plat: str) -> dict[str, Path]:
-    claude_dir = Path(os.environ["CLAUDE_CONFIG_DIR"]) if os.environ.get("CLAUDE_CONFIG_DIR") else None
-    codex_home = Path(os.environ["CODEX_HOME"]) if os.environ.get("CODEX_HOME") else (home / ".codex")
+def harness_paths(home: Path | None, plat: str) -> dict[str, Path]:
+    use_env = home is None
+    home = home or Path.home()
+    claude_dir = os.environ.get("CLAUDE_CONFIG_DIR") if use_env else None
+    codex_home = os.environ.get("CODEX_HOME") if use_env else None
     return {
-        "hermes": hermes_config_path(home, plat),
-        "claude": (claude_dir / ".claude.json") if claude_dir else (home / ".claude.json"),
-        "codex": codex_home / "config.toml",
+        "hermes": hermes_config_path(home, plat, use_env=use_env),
+        "claude": (Path(claude_dir) / ".claude.json") if claude_dir else (home / ".claude.json"),
+        "codex": (Path(codex_home) if codex_home else home / ".codex") / "config.toml",
         "agy": home / ".gemini" / "config" / "mcp_config.json",
     }
 
 
-def _mcp_matches(existing: dict[str, Any], desired: dict[str, Any]) -> bool:
+def _mcp_matches(existing: dict[str, Any], desired: dict[str, Any], *, hermes: bool = False) -> bool:
+    if hermes and (not existing.get("enabled", True) or existing.get("auth") != desired.get("auth")):
+        return False
     if desired["transport"] == "http":
         e_url = existing.get("url") or existing.get("serverUrl") or ""
-        return norm_url(str(e_url)) == norm_url(desired["url"])
+        return (
+            "command" not in existing
+            and "args" not in existing
+            and norm_url(str(e_url)) == norm_url(desired["url"])
+        )
     return (
-        str(existing.get("command") or "") == desired["command"]
+        "url" not in existing and "serverUrl" not in existing
+        and str(existing.get("command") or "") == desired["command"]
         and [str(a) for a in (existing.get("args") or [])] == desired["args"]
     )
 
 
-def _find_matching_server(servers: dict[str, Any], name: str, spec: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
+def _find_matching_server(
+    servers: dict[str, Any], name: str, spec: dict[str, Any], *, hermes: bool = False,
+) -> tuple[str | None, dict[str, Any] | None]:
     cur = servers.get(name)
     if isinstance(cur, dict):
         return name, cur
     if spec["transport"] == "http":
         for other_name, other_cfg in servers.items():
-            if isinstance(other_cfg, dict) and _mcp_matches(other_cfg, spec):
+            if isinstance(other_cfg, dict) and _mcp_matches(other_cfg, spec, hermes=hermes):
                 return other_name, other_cfg
     return None, None
 
 
-def _format_toml_value(val: Any) -> str:
-    if isinstance(val, bool):
-        return "true" if val else "false"
-    if isinstance(val, list):
-        return "[" + ", ".join(_format_toml_value(x) for x in val) + "]"
-    return json.dumps(str(val))
-
-
-def _upsert_toml_server(toml_text: str, name: str, spec: dict[str, Any]) -> str:
-    section_re = re.compile(
-        rf"(?ms)^\[mcp_servers\.{re.escape(name)}(?:\.[^\]]+)?\]\r?\n(?:(?!^\[).*\r?\n?)*"
-    )
-    cleaned = section_re.sub("", toml_text).rstrip()
-    lines = [f"[mcp_servers.{name}]"]
+def _server_entry(label: str, spec: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+    # Replace transport fields, retaining user-managed options such as timeouts.
+    entry = current.copy()
+    for key in ("command", "args", "url", "serverUrl", "type"):
+        entry.pop(key, None)
     if spec["transport"] == "http":
-        lines.append(f"url = {_format_toml_value(spec['url'])}")
+        entry["url"] = spec["url"]
+        if label == "Claude":
+            entry["type"] = "http"
     else:
-        lines.append(f"command = {_format_toml_value(spec['command'])}")
-        lines.append(f"args = {_format_toml_value(spec['args'])}")
-    block = "\n".join(lines) + "\n"
-    return (cleaned + "\n\n" + block) if cleaned else block
+        entry.update(command=spec["command"], args=spec["args"])
+    if label == "Hermes":
+        entry["enabled"] = True
+        entry.pop("auth", None)
+        if spec.get("auth"):
+            entry["auth"] = spec["auth"]
+    return entry
 
 
-def _remove_toml_server(toml_text: str, name: str) -> str:
-    section_re = re.compile(
-        rf"(?ms)^\[mcp_servers\.{re.escape(name)}(?:\.[^\]]+)?\]\r?\n(?:(?!^\[).*\r?\n?)*"
-    )
-    return section_re.sub("", toml_text).rstrip() + "\n"
+def _edit_toml(raw: str, changes: dict[str, dict[str, Any] | None]) -> str:
+    import tomlkit
+    from tomlkit.items import InlineTable
+
+    doc = tomlkit.parse(raw)
+    if "mcp_servers" not in doc:
+        doc["mcp_servers"] = tomlkit.table()
+    servers = doc["mcp_servers"]
+    for name, entry in changes.items():
+        if entry is None:
+            del servers[name]
+            continue
+        if name not in servers:
+            servers[name] = tomlkit.inline_table() if isinstance(servers, InlineTable) else tomlkit.table()
+        table = servers[name]
+        for key in set(table) - entry.keys():
+            del table[key]
+        for key, value in entry.items():
+            if key not in table or table[key] != value:
+                table[key] = value
+    result = tomlkit.dumps(doc)
+    tomllib.loads(result)
+    return result
 
 
-def sync_json_mcp_file(
+def _apply_hermes_cli(
+    path: Path, before: dict[str, Any], changes: dict[str, dict[str, Any] | None],
+) -> bool:
+    exe = shutil.which("hermes")
+    if not exe or path != hermes_config_path(Path.home(), detect_platform()):
+        return False
+    # A dotted CLI key cannot represent literal dots or remove obsolete fields.
+    # Use the YAML writer for the whole batch when switching transports.
+    for name, entry in changes.items():
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", name) or (
+            entry is not None and before.get(name, {}).keys() - entry.keys()
+        ):
+            return False
+    for name, entry in changes.items():
+        fields = {"enabled": False} if entry is None else entry
+        for key, value in fields.items():
+            if before.get(name, {}).get(key) == value:
+                continue
+            arg = value if isinstance(value, str) else json.dumps(value)
+            subprocess.run([exe, "config", "set", f"mcp_servers.{name}.{key}", arg], check=True)
+    return True
+
+
+def sync_mcp_file(
     label: str,
     cfg_path: Path,
     mcps: dict[str, dict[str, Any]],
-    owned_prev: set[str],
+    state: dict[str, Any],
     prune: bool,
     apply: bool,
 ) -> list[str]:
-    actions: list[str] = []
-    data: dict[str, Any] = {}
-    if cfg_path.exists() and cfg_path.read_text(encoding="utf-8").strip():
-        data = json.loads(cfg_path.read_text(encoding="utf-8"))
-    servers = data.setdefault("mcpServers", {})
-    changed = False
-
-    for name, spec in mcps.items():
-        matched_name, cur = _find_matching_server(servers, name, spec)
-        if cur is not None and _mcp_matches(cur, spec):
-            alias = f" via '{matched_name}'" if matched_name and matched_name != name else ""
-            actions.append(f"[{label}] SKIP   {name} (in sync{alias})")
-            continue
-        verb = "UPDATE" if cur is not None else "ADD"
-        actions.append(f"[{label}] {verb:<6} {name}")
-        if apply:
-            if spec["transport"] == "http":
-                servers[name] = {"type": "http", "url": spec["url"]} if label == "Claude" else {"url": spec["url"]}
-            else:
-                servers[name] = {"command": spec["command"], "args": spec["args"]}
-            changed = True
-
-    if prune:
-        for name in sorted(owned_prev - set(mcps.keys())):
-            if name in servers:
-                actions.append(f"[{label}] PRUNE  {name}")
-                if apply:
-                    del servers[name]
-                    changed = True
-
-    if apply and changed:
-        cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        backup_file(cfg_path)
-        cfg_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-
-    return actions
-
-
-def sync_codex_toml(
-    cfg_path: Path,
-    mcps: dict[str, dict[str, Any]],
-    owned_prev: set[str],
-    prune: bool,
-    apply: bool,
-) -> list[str]:
-    label = "Codex"
-    actions: list[str] = []
-    raw = cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else ""
-    parsed = tomllib.loads(raw) if raw.strip() else {}
-    servers = parsed.get("mcp_servers") or {}
-    updated = raw
-    changed = False
-
-    for name, spec in mcps.items():
-        matched_name, cur = _find_matching_server(servers, name, spec)
-        norm_cur = None
-        if isinstance(cur, dict):
-            norm_cur = {
-                "url": cur.get("url"),
-                "command": cur.get("command"),
-                "args": cur.get("args") or [],
-            }
-        if norm_cur and _mcp_matches(norm_cur, spec):
-            alias = f" via '{matched_name}'" if matched_name and matched_name != name else ""
-            actions.append(f"[{label}] SKIP   {name} (in sync{alias})")
-            continue
-        verb = "UPDATE" if isinstance(cur, dict) else "ADD"
-        actions.append(f"[{label}] {verb:<6} {name}")
-        if apply:
-            updated = _upsert_toml_server(updated, name, spec)
-            changed = True
-
-    if prune:
-        for name in sorted(owned_prev - set(mcps.keys())):
-            if name in servers:
-                actions.append(f"[{label}] PRUNE  {name}")
-                if apply:
-                    updated = _remove_toml_server(updated, name)
-                    changed = True
-
-    if apply and changed:
-        cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        backup_file(cfg_path)
-        cfg_path.write_text(updated, encoding="utf-8")
-
-    return actions
-
-
-def sync_hermes_yaml(
-    cfg_path: Path,
-    mcps: dict[str, dict[str, Any]],
-    owned_prev: set[str],
-    prune: bool,
-    apply: bool,
-) -> list[str]:
-    label = "Hermes"
-    if not cfg_path.exists():
+    hermes = label == "Hermes"
+    if hermes and not cfg_path.exists():
         return [f"[{label}] SKIP   not installed ({cfg_path})"]
-
+    raw = cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else ""
+    if hermes:
+        data = yaml.safe_load(raw) or {}
+    elif label == "Codex":
+        data = tomllib.loads(raw)
+    else:
+        data = json.loads(raw) if raw.strip() else {}
+    key = "mcp_servers" if label in ("Codex", "Hermes") else "mcpServers"
+    servers = data.setdefault(key, {})
+    before = servers.copy()
     actions: list[str] = []
-    raw = cfg_path.read_text(encoding="utf-8")
-    data = yaml.safe_load(raw) or {}
-    servers = data.setdefault("mcp_servers", {})
-    hermes_exe = shutil.which("hermes")
-    use_cli = hermes_exe is not None and cfg_path == hermes_config_path(Path.home(), detect_platform())
-    changed = False
+    changes: dict[str, dict[str, Any] | None] = {}
+    # Name-only legacy state cannot establish ownership of any particular entry.
+    config_id = _fingerprint(_norm_dir(cfg_path))
+    owned = state.setdefault("managed", {}).setdefault(config_id, {})
+    for name in sorted(owned):
+        if name not in servers or owned[name] != _fingerprint(servers[name]):
+            del owned[name]
+            if prune and name in servers and name not in mcps:
+                actions.append(f"[{label}] KEEP   {name} (locally modified)")
+        elif prune and name not in mcps:
+            if hermes and servers[name].get("enabled") is False:
+                continue  # The CLI already disabled this registration.
+            # Drop verified prune candidates before considering aliases for renamed servers.
+            del servers[name], owned[name]
+            changes[name] = None
+            actions.append(f"[{label}] PRUNE  {name}")
 
     for name, spec in mcps.items():
-        matched_name, cur = _find_matching_server(servers, name, spec)
-        if cur is not None and _mcp_matches(cur, spec):
-            alias = f" via '{matched_name}'" if matched_name and matched_name != name else ""
+        matched_name, cur = _find_matching_server(servers, name, spec, hermes=hermes)
+        # An alias changing its own endpoint later in this run cannot satisfy this name.
+        if (
+            cur is not None
+            and matched_name != name
+            and matched_name in mcps
+            and not _mcp_matches(cur, mcps[matched_name], hermes=hermes)
+        ):
+            matched_name, cur = None, None
+        if cur is not None and _mcp_matches(cur, spec, hermes=hermes):
+            alias = f" via '{matched_name}'" if matched_name != name else ""
             actions.append(f"[{label}] SKIP   {name} (in sync{alias})")
             continue
+        # Never carry credentials supplied by the user over to a new endpoint or command.
+        if cur and not _mcp_matches(cur, spec) and any(
+            key in cur for key in ("env", "env_vars", "headers", "http_headers", "env_http_headers",
+                                    "bearer_token_env_var", "bearer_token", "api_key")
+        ):
+            raise ConnectionConflict(f"{label} needs a review of connection settings before changing the target for {name}")
         verb = "UPDATE" if cur is not None else "ADD"
         actions.append(f"[{label}] {verb:<6} {name}")
-        if apply:
-            if use_cli:
-                if not changed:
-                    backup_file(cfg_path)
-                if spec["transport"] == "http":
-                    subprocess.run([hermes_exe, "config", "set", f"mcp_servers.{name}.url", spec["url"]], check=True)
-                    if spec.get("auth"):
-                        subprocess.run([hermes_exe, "config", "set", f"mcp_servers.{name}.auth", spec["auth"]], check=True)
-                else:
-                    subprocess.run([hermes_exe, "config", "set", f"mcp_servers.{name}.command", spec["command"]], check=True)
-                    subprocess.run([hermes_exe, "config", "set", f"mcp_servers.{name}.args", json.dumps(spec["args"])], check=True)
-                subprocess.run([hermes_exe, "config", "set", f"mcp_servers.{name}.enabled", "true"], check=True)
-                changed = True
-            else:
-                if spec["transport"] == "http":
-                    entry: dict[str, Any] = {"url": spec["url"], "enabled": True}
-                    if spec.get("auth"):
-                        entry["auth"] = spec["auth"]
-                else:
-                    entry = {"command": spec["command"], "args": spec["args"], "enabled": True}
-                servers[name] = entry
-                changed = True
+        entry = _server_entry(label, spec, cur or {})
+        if name not in servers or name in owned:
+            owned[name] = _fingerprint(entry)
+        servers[name] = changes[name] = entry
 
-    if prune:
-        for name in sorted(owned_prev - set(mcps.keys())):
-            if name in servers:
-                actions.append(f"[{label}] PRUNE  {name}")
-                if apply:
-                    if use_cli:
-                        if not changed:
-                            backup_file(cfg_path)
-                        subprocess.run([hermes_exe, "config", "set", f"mcp_servers.{name}.enabled", "false"], check=True)
-                        changed = True
-                    else:
-                        del servers[name]
-                        changed = True
-
-    if apply and changed and not use_cli:
+    if apply and changes:
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        if label == "Codex":
+            updated = _edit_toml(raw, changes)
+        elif hermes:
+            updated = yaml.safe_dump(data, sort_keys=False)
+        else:
+            updated = json.dumps(data, indent=2) + "\n"
         backup_file(cfg_path)
-        cfg_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
-
+        if hermes and _apply_hermes_cli(cfg_path, before, changes):
+            # Keep the identity of CLI-disabled entries for reactivation.
+            for name, entry in changes.items():
+                if entry is None:
+                    owned[name] = _fingerprint({**before[name], "enabled": False})
+        else:
+            cfg_path.write_text(updated, encoding="utf-8")
     return actions
 
 
-def build_instructions_block(manifest: dict[str, Any], repo_root: Path = REPO_ROOT) -> str:
+def build_instructions_block(manifest: dict[str, Any], repo_root: Path = REPO_ROOT, plat: str | None = None) -> str:
     today = dt.date.today().isoformat()
     clis = (manifest.get("instructions") or {}).get("clis") or []
     lines = [
         MARKER_START,
         f"## Agent Tooling (Synced {today})",
         "",
-        f"Before starting work, check drift with `python -m tooling doctor --quiet` from `{repo_root}` and surface any warnings.",
+        f"Before starting work, check drift with `{project_python_command(plat or detect_platform())} -m tooling doctor --quiet` from `{repo_root}` and surface any warnings.",
         "",
         "Installed CLI conventions:",
     ]
@@ -325,8 +306,8 @@ def upsert_marked_block(existing: str, block: str) -> str:
     return existing + sep + gap + block
 
 
-def sync_instructions(home: Path, manifest: dict[str, Any], repo_root: Path, apply: bool) -> list[str]:
-    block = build_instructions_block(manifest, repo_root)
+def sync_instructions(home: Path, manifest: dict[str, Any], repo_root: Path, apply: bool, plat: str | None = None) -> list[str]:
+    block = build_instructions_block(manifest, repo_root, plat)
     targets = [
         ("Codex Instr", home / ".codex" / "AGENTS.md"),
         ("Claude Instr", home / ".claude" / "CLAUDE.md"),
@@ -334,11 +315,14 @@ def sync_instructions(home: Path, manifest: dict[str, Any], repo_root: Path, app
     ]
     actions: list[str] = []
     for label, path in targets:
-        if apply:
+        existing = path.read_text(encoding="utf-8") if path.exists() else ""
+        updated = upsert_marked_block(existing, block)
+        if updated == existing:
+            actions.append(f"[{label}] SKIP   {path} (in sync)")
+        elif apply:
             path.parent.mkdir(parents=True, exist_ok=True)
             backup_file(path)
-            existing = path.read_text(encoding="utf-8") if path.exists() else ""
-            path.write_text(upsert_marked_block(existing, block), encoding="utf-8")
+            path.write_text(updated, encoding="utf-8")
             actions.append(f"[{label}] WROTE  {path}")
         else:
             actions.append(f"[{label}] PLAN   {path}")
@@ -349,7 +333,11 @@ def _is_link_or_junction(path: Path) -> bool:
     if path.is_symlink():
         return True
     is_junction = getattr(os.path, "isjunction", None)
-    return bool(is_junction and is_junction(str(path)))
+    if is_junction:
+        return is_junction(str(path))
+    # Python 3.11 exposes the junction tag via lstat but lacks isjunction.
+    mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    return mount_tag is not None and getattr(path.lstat(), "st_reparse_tag", None) == mount_tag
 
 
 def _norm_dir(path: str | Path) -> str:
@@ -425,38 +413,49 @@ def sync_skill_sources(
     skill_sources: dict[str, dict[str, Any]],
     plat: str,
     apply: bool,
-) -> list[str]:
+) -> tuple[list[str], bool]:
     actions: list[str] = []
+    pending: dict[Path, dict[Path, str]] = {}
+    complete = True
     for name, src in skill_sources.items():
         src_path: Path = src["path"]
         if not src_path.is_dir():
-            actions.append(f"[Skills:{name}] SKIP   missing source path ({src_path})")
+            actions.append(f"[Skills:{name}] ERROR  missing source path ({src_path})")
+            complete = False
             continue
         skills = discover_skills(src)
         if not skills:
             actions.append(f"[Skills:{name}] SKIP   no skills found in {src_path}")
             continue
         for target_dir in src["targets"]:
-            if apply:
-                target_dir.mkdir(parents=True, exist_ok=True)
+            # Resolve the parent only. Resolving an existing link would target its source.
+            target = target_dir.resolve()
             for skill_name, skill_dir in skills:
-                dst = target_dir / skill_name
-                if os.path.lexists(dst):
-                    if _is_link_or_junction(dst):
-                        if dst.resolve() == skill_dir.resolve():
-                            actions.append(f"[Skills:{name}] SKIP   {dst} (in sync)")
-                            continue
-                        actions.append(f"[Skills:{name}] UPDATE {dst}")
-                        if apply:
-                            _unlink_dir_link(dst, plat)
-                            _make_dir_link(dst, skill_dir, plat)
-                    else:
-                        actions.append(f"[Skills:{name}] CONFLICT {dst} (exists and is not a link)")
-                else:
-                    actions.append(f"[Skills:{name}] LINK   {dst}")
-                    if apply:
-                        _make_dir_link(dst, skill_dir, plat)
-    return actions
+                pending.setdefault(target / skill_name, {})[skill_dir.resolve()] = name
+
+    for dst, sources in pending.items():
+        if len(sources) > 1:
+            actions.append(f"[Skills] CONFLICT {dst} (multiple sources: {', '.join(sources.values())})")
+            complete = False
+            continue
+        skill_dir, name = next(iter(sources.items()))
+        exists = os.path.lexists(dst)
+        if exists:
+            if not _is_link_or_junction(dst):
+                actions.append(f"[Skills:{name}] CONFLICT {dst} (exists and is not a link)")
+                complete = False
+                continue
+            if dst.resolve() == skill_dir:
+                actions.append(f"[Skills:{name}] SKIP   {dst} (in sync)")
+                continue
+        verb = "UPDATE" if exists else "LINK  "
+        actions.append(f"[Skills:{name}] {verb} {dst}")
+        if apply:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if exists:
+                _unlink_dir_link(dst, plat)
+            _make_dir_link(dst, skill_dir, plat)
+    return actions, complete
 
 
 def run_sync(
@@ -468,13 +467,13 @@ def run_sync(
     skip_instructions: bool = False,
 ) -> int:
     plat = plat or detect_platform()
+    paths = harness_paths(home, plat)
     home = home or Path.home()
     manifest = load_manifest(repo_root)
     mcps = resolve_mcps(manifest, repo_root=repo_root, plat=plat)
     skill_sources = resolve_skill_sources(manifest, home=home, plat=plat)
     state = load_sync_state(repo_root)
-    owned_prev = set(state.get("owned_mcps") or [])
-    paths = harness_paths(home, plat)
+    complete = True
 
     mode = "APPLY" if apply else "DRY-RUN"
     print(f"=== Agent Tooling Sync ({mode}, platform={plat}) ===")
@@ -484,23 +483,24 @@ def run_sync(
     print()
 
     lines: list[str] = []
-    lines.extend(sync_hermes_yaml(paths["hermes"], mcps, owned_prev, prune=prune, apply=apply))
-    lines.extend(sync_json_mcp_file("Claude", paths["claude"], mcps, owned_prev, prune=prune, apply=apply))
-    lines.extend(sync_codex_toml(paths["codex"], mcps, owned_prev, prune=prune, apply=apply))
-    lines.extend(sync_json_mcp_file("Agy", paths["agy"], mcps, owned_prev, prune=prune, apply=apply))
+    for key, label in (("hermes", "Hermes"), ("claude", "Claude"), ("codex", "Codex"), ("agy", "Agy")):
+        lines.extend(sync_mcp_file(label, paths[key], mcps, state, prune=prune, apply=apply))
 
     if skill_sources:
         lines.append("")
-        lines.extend(sync_skill_sources(skill_sources, plat=plat, apply=apply))
+        skill_actions, complete = sync_skill_sources(skill_sources, plat=plat, apply=apply)
+        lines.extend(skill_actions)
         lines.extend(sync_hermes_external_dirs(paths["hermes"], skill_sources, apply=apply))
 
     if not skip_instructions:
         lines.append("")
-        lines.extend(sync_instructions(home, manifest, repo_root, apply=apply))
+        lines.extend(sync_instructions(home, manifest, repo_root, apply=apply, plat=plat))
 
     for line in lines:
         print(line)
 
     if apply:
-        save_sync_state(list(mcps.keys()), repo_root=repo_root)
-    return 0
+        if complete:
+            state["last_sync"] = dt.datetime.now(dt.timezone.utc).isoformat()
+        save_sync_state(state, repo_root=repo_root)
+    return 0 if complete else 1

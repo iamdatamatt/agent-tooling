@@ -1,7 +1,7 @@
 # Copy to manifest.local.yaml (gitignored) for personal or machine-only MCPs.
 # Entries here merge on top of manifest.yaml.
 
-mcp_servers:
+# mcp_servers:
   # Example remote OAuth MCPs:
   # openseo:
   #   transport: http

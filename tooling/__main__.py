@@ -4,19 +4,14 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from .auth import run_auth_google
-from .bootstrap import run_bootstrap
-from .doctor import run_doctor
-from .hooks import run_hooks
 from .manifest import REPO_ROOT
-from .sync import run_sync
 
 
 def main(argv: list[str] | None = None) -> int:
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--repo-root", type=Path, default=REPO_ROOT)
-    common.add_argument("--platform", choices=["win", "wsl", "mac", "linux"], default=None)
-    common.add_argument("--home", type=Path, default=None)
+    common.add_argument("--repo-root", type=Path, default=argparse.SUPPRESS)
+    common.add_argument("--platform", choices=["win", "wsl", "mac", "linux"], default=argparse.SUPPRESS)
+    common.add_argument("--home", type=Path, default=argparse.SUPPRESS)
 
     ap = argparse.ArgumentParser(prog="tooling", parents=[common], description="Cross-harness agent tooling manager.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -47,18 +42,37 @@ def main(argv: list[str] | None = None) -> int:
 
     args = ap.parse_args(argv)
 
+    # Child parsers must not replace options already parsed on the parent.
+    if args.cmd == "auth" and (hasattr(args, "home") or hasattr(args, "repo_root")):
+        ap.error("For Google sign-in, set GOOGLE_TOKEN_DIR to select the account directory.")
+    args.repo_root = getattr(args, "repo_root", REPO_ROOT).expanduser().resolve()
+    args.home = getattr(args, "home", None)
+    if args.home is not None:
+        args.home = args.home.expanduser().resolve()
+    args.platform = getattr(args, "platform", None)
+
     if args.cmd == "bootstrap":
+        from .bootstrap import run_bootstrap
+
         return run_bootstrap(repo_root=args.repo_root, plat=args.platform, upgrade=args.upgrade)
     if args.cmd == "sync":
-        return run_sync(
-            repo_root=args.repo_root,
-            plat=args.platform,
-            home=args.home,
-            apply=args.apply,
-            prune=args.prune,
-            skip_instructions=args.skip_instructions,
-        )
+        from .sync import ConnectionConflict, run_sync
+
+        try:
+            return run_sync(
+                repo_root=args.repo_root,
+                plat=args.platform,
+                home=args.home,
+                apply=args.apply,
+                prune=args.prune,
+                skip_instructions=args.skip_instructions,
+            )
+        except ConnectionConflict as exc:
+            print(f"Sync stopped. {exc}")
+            return 1
     if args.cmd == "doctor":
+        from .doctor import run_doctor
+
         return run_doctor(
             repo_root=args.repo_root,
             plat=args.platform,
@@ -68,9 +82,13 @@ def main(argv: list[str] | None = None) -> int:
             smoke=args.smoke,
         )
     if args.cmd == "auth":
+        from .auth import run_auth_google
+
         if args.provider == "google":
             return run_auth_google(account=args.account, client_secrets=args.client_secrets, preset=args.preset)
     if args.cmd == "hooks":
+        from .hooks import run_hooks
+
         return run_hooks(
             action=args.action,
             repo_root=args.repo_root,

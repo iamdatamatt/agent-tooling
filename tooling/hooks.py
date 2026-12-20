@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +9,24 @@ from .manifest import REPO_ROOT, detect_platform, venv_python
 from .sync import backup_file
 
 
+def _shell_path(path: Path) -> str:
+    text = str(path)
+    for char in ('\\', '"', '$', '`'):
+        text = text.replace(char, '\\' + char)
+    return f'"{text}"'
+
+
 def _claude_hook_command(repo_root: Path, plat: str) -> str:
+    py = venv_python(repo_root, plat)
+    if plat == "win":
+        return (
+            f'"{py}" -I -c "import sys; sys.path.insert(0, sys.argv.pop(1)); '
+            f'from tooling.__main__ import main; raise SystemExit(main())" "{repo_root}" doctor --quiet'
+        )
+    return f'PYTHONPATH={_shell_path(repo_root)} {_shell_path(py)} -P -m tooling doctor --quiet'
+
+
+def _legacy_command(repo_root: Path, plat: str) -> str:
     py = venv_python(repo_root, plat)
     if plat == "win":
         root = str(repo_root).replace("\\", "/")
@@ -19,6 +35,23 @@ def _claude_hook_command(repo_root: Path, plat: str) -> str:
             f'from tooling.__main__ import main; raise SystemExit(main())" doctor --quiet'
         )
     return f'PYTHONPATH="{repo_root}" "{py}" -m tooling doctor --quiet'
+
+
+def _without_managed_actions(entries: list[Any], commands: set[str]) -> list[Any]:
+    result = []
+    for entry in entries:
+        actions = entry.get("hooks") if isinstance(entry, dict) else None
+        if not isinstance(actions, list) or not actions:
+            result.append(entry)
+            continue
+        kept = [
+            item for item in actions
+            if not (isinstance(item, dict) and item.get("type") == "command"
+                    and item.get("command") in commands)
+        ]
+        if kept:
+            result.append({**entry, "hooks": kept})
+    return result
 
 
 def run_hooks(
@@ -33,62 +66,44 @@ def run_hooks(
     mode = "APPLY" if apply else "DRY-RUN"
     print(f"=== Agent Tooling Hooks ({action}, {mode}) ===")
 
-    # 1. Claude Code SessionStart hook
     claude_settings = home / ".claude" / "settings.json"
     hook_cmd = _claude_hook_command(repo_root, plat)
-    data: dict[str, Any] = {}
-    if claude_settings.exists() and claude_settings.read_text(encoding="utf-8").strip():
-        data = json.loads(claude_settings.read_text(encoding="utf-8"))
-
+    raw = claude_settings.read_text(encoding="utf-8") if claude_settings.exists() else ""
+    data = json.loads(raw) if raw.strip() else {}
     hooks = data.setdefault("hooks", {})
-    session_start = hooks.setdefault("SessionStart", [])
-
-    def _is_ours(entry: Any) -> bool:
-        if not isinstance(entry, dict):
-            return False
-        for h in entry.get("hooks") or []:
-            if isinstance(h, dict):
-                cmd = str(h.get("command", ""))
-                if "tooling doctor" in cmd or "tooling.__main__" in cmd:
-                    return True
-        return False
-
+    session_start = hooks.get("SessionStart", [])
+    filtered = _without_managed_actions(session_start, {hook_cmd, _legacy_command(repo_root, plat)})
     if action == "install":
-        filtered = [e for e in session_start if not _is_ours(e)]
         filtered.append({"hooks": [{"type": "command", "command": hook_cmd}]})
-        hooks["SessionStart"] = filtered
-        print(f"[Claude Hook] {'WRITE' if apply else 'PLAN '} SessionStart -> {claude_settings}")
+    if filtered != session_start:
+        print(f"[Claude Hook] {mode} {action} SessionStart -> {claude_settings}")
         if apply:
+            hooks["SessionStart"] = filtered
             claude_settings.parent.mkdir(parents=True, exist_ok=True)
             backup_file(claude_settings)
             claude_settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    else:
-        filtered = [e for e in session_start if not _is_ours(e)]
-        hooks["SessionStart"] = filtered
-        print(f"[Claude Hook] {'REMOVE' if apply else 'PLAN  '} SessionStart -> {claude_settings}")
-        if apply and claude_settings.exists():
-            backup_file(claude_settings)
-            claude_settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
-    # 2. Git post-merge / post-checkout hooks in the tooling repo
+    # Only manage whole files whose contents match a known generated script.
     git_hooks_dir = repo_root / ".git" / "hooks"
-    if git_hooks_dir.exists():
-        for hook_name in ("post-merge", "post-checkout"):
-            hp = git_hooks_dir / hook_name
+    if git_hooks_dir.is_dir():
+        header = "#!/bin/sh\n# agent-tooling drift check\n"
+        py = venv_python(repo_root, plat)
+        old_script = header + f'PYTHONPATH="{repo_root}" "{py}" -m tooling doctor --quiet || true\n'
+        script = header + f'PYTHONPATH={_shell_path(repo_root)} {_shell_path(py)} -P -m tooling doctor --quiet || true\n'
+        for name in ("post-merge", "post-checkout"):
+            path = git_hooks_dir / name
+            if path.is_symlink() or (path.exists() and (
+                not path.is_file() or path.read_bytes() not in (script.encode(), old_script.encode())
+            )):
+                print(f"[Git Hook] SKIP existing custom {name}")
+                continue
             if action == "install":
-                script = (
-                    "#!/bin/sh\n"
-                    "# agent-tooling drift check\n"
-                    f'PYTHONPATH="{repo_root}" "{venv_python(repo_root, plat)}" -m tooling doctor --quiet || true\n'
-                )
-                print(f"[Git Hook]    {'WRITE' if apply else 'PLAN '} {hp}")
+                print(f"[Git Hook] {mode} install {path}")
                 if apply:
-                    hp.write_text(script, encoding="utf-8", newline="\n")
-                    os.chmod(hp, 0o755)
-            else:
-                if hp.exists():
-                    print(f"[Git Hook]    {'REMOVE' if apply else 'PLAN  '} {hp}")
-                    if apply:
-                        hp.unlink()
-
+                    path.write_text(script, encoding="utf-8", newline="\n")
+                    path.chmod(0o755)
+            elif path.exists():
+                print(f"[Git Hook] {mode} remove {path}")
+                if apply:
+                    path.unlink()
     return 0
