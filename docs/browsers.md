@@ -43,7 +43,7 @@ mcp_servers:
     args: ["--mcp", "chrome", "--profile-dir-name", "Profile 1"]
 ```
 
-Windows, macOS and Linux use local Node. WSL invokes Windows Node for Chrome sessions and translates file paths with `wslpath`. No remote debugging port or persistent browser service is needed.
+Windows, macOS and Linux use local Node. WSL invokes Windows Node for Chrome sessions and translates file paths with `wslpath`. It starts Windows Node in a private Windows temp folder because Node can crash loading packages when started from a WSL directory. No remote debugging port or persistent browser service is needed.
 
 ## Optional automatic Chrome access
 
