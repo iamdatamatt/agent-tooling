@@ -194,6 +194,18 @@ def run_doctor(
     if not py.exists():
         issues.append(f"missing .venv ({py}); run `python -m tooling bootstrap`")
 
+    visual_modes = {
+        spec["args"][2] for spec in mcps.values()
+        if spec.get("args", [])[:2] == [str(repo_root / "tooling/visual.py"), "--mcp"]
+        and len(spec["args"]) >= 3
+    }
+    if visual_modes:
+        from .visual import visual_issues
+
+        issues.extend(visual_issues(repo_root, plat, visual_modes, probe=verbose or smoke))
+        if verbose and "chrome" in visual_modes:
+            infos.append("playwright-chrome: connect manually on first tool use. Smoke only lists tools.")
+
     # 3. Harness config drift
     hermes_ext_norm = None
     for h_name, h_path in paths.items():

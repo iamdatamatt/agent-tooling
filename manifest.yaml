@@ -4,6 +4,22 @@
 version: 1
 
 mcp_servers:
+  playwright:
+    transport: stdio
+    runtime: python
+    script: tooling/visual.py
+    args: ["--mcp", "isolated"]
+    enabled: true
+    description: Isolated headless Chromium for public walkthroughs and synthetic fixtures.
+
+  playwright-chrome:
+    transport: stdio
+    runtime: python
+    script: tooling/visual.py
+    args: ["--mcp", "chrome"]
+    enabled: true
+    description: Chrome extension with manual tab approval for authorized live walkthroughs.
+
   google_data:
     transport: stdio
     runtime: python
