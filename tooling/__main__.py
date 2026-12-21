@@ -24,6 +24,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--prune", action="store_true", help="Remove previously owned servers dropped from manifest.")
     s.add_argument("--skip-instructions", action="store_true")
 
+    i = sub.add_parser("instructions", parents=[common], help="Render private desktop guidance.")
+    i.add_argument("action", choices=["show", "copy"])
+    i.add_argument("target", choices=["skydive", "claude-desktop"])
+
     d = sub.add_parser("doctor", parents=[common], help="Check repo, harness config drift, auth, and servers.")
     d.add_argument("--quiet", action="store_true", help="Print one line only when drift is found.")
     d.add_argument("--verbose", action="store_true")
@@ -55,8 +59,23 @@ def main(argv: list[str] | None = None) -> int:
         from .bootstrap import run_bootstrap
 
         return run_bootstrap(repo_root=args.repo_root, plat=args.platform, upgrade=args.upgrade)
+    if args.cmd == "instructions":
+        import subprocess
+        from .manifest import detect_platform
+        from .preferences import copy_text, preferences, render
+
+        try:
+            text = render(preferences(args.repo_root), args.target)
+            if args.action == "show":
+                print(text)
+            else:
+                copy_text(text, args.platform or detect_platform())
+                print(f"Copied guidance for {args.target}.")
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            ap.error(str(exc))
+        return 0
     if args.cmd == "sync":
-        from .sync import ConnectionConflict, run_sync
+        from .sync import run_sync
 
         try:
             return run_sync(
@@ -67,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
                 prune=args.prune,
                 skip_instructions=args.skip_instructions,
             )
-        except ConnectionConflict as exc:
+        except (ValueError, OSError) as exc:
             print(f"Sync stopped. {exc}")
             return 1
     if args.cmd == "doctor":

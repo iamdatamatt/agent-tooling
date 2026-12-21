@@ -64,3 +64,32 @@ Run the bootstrap script after pulling updates to install required packages. Pre
 An explicit `--home` selects the target profile even when harness-specific configuration directories are exported. The option works before or after the subcommand. Google login files use `GOOGLE_TOKEN_DIR` from the process environment, then the repository's local `.env`, then the default per-user directory. Relative token directories resolve from the repository root. Keep login files outside shared directories.
 
 Rolling reports count both endpoints. A 28-day request covers 28 dates. For more results, pass `nextPageToken` as `page_token` to `ga4_list_properties` (or `--page-token` to the properties CLI), and `nextCursor` as `cursor` to `workspace_list_tools`. Workspace reads that fail on one or more accounts without a successful match return `status: "incomplete"` and `found: null` unless every account confirms absence.
+
+### Private writing preferences
+
+Optionally set `preferences_file` in **gitignored** `manifest.local.yaml` to an absolute
+path outside the checkout. Windows and WSL can reference the same file using their
+respective native paths. Keep this YAML file local and free of credentials.
+
+```yaml
+shared: "Lead with the answer."
+skydive: "Keep spoken updates short."
+claude-desktop: "Use brief headings."
+cli: "Explain non-obvious commands."
+```
+
+Only `shared` is required. Preview with `python -m tooling sync`. Applying it updates
+managed sections of global Codex, Claude Code and Antigravity guidance (shared + cli)
+and existing Hermes SOUL.md files including local profiles (shared only). Existing
+Hermes profile tools are unchanged. Reapply on each host after editing the file.
+Each distinct applied version is backed up as plain YAML in
+`~/.config/agent-tooling/backups/`. Restore by copying a snapshot to the private
+file and previewing sync again. Keep these backups and harness files private.
+Use `--skip-instructions` for MCP-only work. Doctor reports instruction drift.
+
+For desktop fields, run `python -m tooling instructions show skydive` or
+`python -m tooling instructions copy skydive` and paste into Skydive custom
+instructions. Substitute `claude-desktop` for Claude personal instructions.
+Copy replaces the clipboard. The desktop commands only include shared text and
+the selected override. They do not read app settings, change memory, or verify
+that the text has been pasted.

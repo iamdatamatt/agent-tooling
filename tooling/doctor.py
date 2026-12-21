@@ -16,7 +16,8 @@ import yaml
 from servers.local_env import load_env_file, token_base_dir
 
 from .manifest import REPO_ROOT, detect_platform, discover_skills, load_manifest, project_python_command, resolve_mcps, resolve_skill_sources, venv_python
-from .sync import _find_matching_server, _is_link_or_junction, _mcp_matches, _norm_dir, harness_paths, load_sync_state
+from .preferences import preferences
+from .sync import _fingerprint, instruction_changes, _find_matching_server, _is_link_or_junction, _mcp_matches, _norm_dir, harness_paths, load_sync_state
 
 CACHE_FILE = ".doctor-cache.json"
 FETCH_TTL_SECONDS = 300
@@ -165,6 +166,7 @@ def run_doctor(
     smoke: bool = False,
 ) -> int:
     plat = plat or detect_platform()
+    explicit_home = home
     paths = harness_paths(home, plat)
     home = home or Path.home()
     manifest = load_manifest(repo_root)
@@ -232,6 +234,15 @@ def run_doctor(
         extras = sorted(set(servers.keys()) - matched_keys - set(mcps.keys()))
         if extras and verbose:
             infos.append(f"{h_name}: unmanaged servers: {', '.join(extras)}")
+
+    try:
+        prefs = preferences(repo_root)
+        for label, path, update in instruction_changes(paths, manifest, repo_root, plat, prefs, explicit_home):
+            managed = _fingerprint(str(path)) in state.get("instruction_paths", [])
+            if update is not None and (prefs or managed or path.exists()):
+                issues.append(f"{label}: instruction drift ({path})")
+    except (ValueError, OSError):
+        issues.append("check private preferences and managed instruction files")
 
     # 4. Auth checks (presence only, never print secrets)
     for mcp_name, spec in mcps.items():
