@@ -1,0 +1,101 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import tomllib
+import unittest
+from unittest.mock import patch
+
+import yaml
+
+from tooling.__main__ import main
+from tooling.desktop import compare, live_script, write_defaults
+from tooling.schema_inventory import describe, hermes_options
+
+
+class DesktopTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.home = self.root / "profile"
+        self.codex = self.home / ".codex/config.toml"
+        self.claude = self.home / ".claude/settings.json"
+        self.agy = self.home / ".gemini/antigravity-cli/settings.json"
+        for file in (self.codex, self.claude, self.agy):
+            file.parent.mkdir(parents=True)
+        self.codex.write_text('# user comment\nmodel="example"\n[mcp_servers.demo]\ncommand="private-command"\n')
+        self.claude.write_text('{"permissions":{"deny":["existing-rule"]},"env":{"TOKEN":"private-token"}}')
+        self.agy.write_text('{"trustedWorkspaces":["private-path"]}')
+
+    def cli(self, *args):
+        return main(["--home", str(self.home), "--repo-root", str(self.root), "desktop", *args])
+
+    def test_explicit_access_idempotent(self):
+        original = self.codex.read_bytes()
+        self.assertEqual(self.cli("sync", "--full-access"), 0)
+        self.assertEqual(self.codex.read_bytes(), original)
+        with self.assertRaises(SystemExit):
+            self.cli("sync", "--apply")
+        self.assertEqual(self.cli("doctor", "--full-access"), 1)
+        self.assertEqual(self.cli("sync", "--full-access", "--apply"), 0)
+        self.assertEqual(self.cli("doctor", "--full-access"), 0)
+        self.assertEqual(tomllib.loads(self.codex.read_text())["approval_policy"], "never")
+        self.assertIn("# user comment", self.codex.read_text())
+        self.assertEqual(json.loads(self.claude.read_text())["permissions"],
+                         {"deny": ["existing-rule"], "defaultMode": "bypassPermissions"})
+        self.assertEqual(json.loads(self.agy.read_text())["trustedWorkspaces"], ["private-path"])
+        self.cli("sync", "--full-access", "--apply")
+        self.assertEqual(len(list(self.home.rglob("*.bak-*"))), 3)
+
+    def test_inventory_excludes_unrelated_content(self):
+        with patch("tooling.desktop.run_live") as ps, patch("requests.get") as web:
+            self.assertEqual(self.cli("backup"), 0)
+            ps.assert_not_called()
+            web.assert_not_called()
+        out = next(self.home.rglob("desktop-*.yaml")).read_text(encoding="utf-8")
+        self.assertNotIn("private-", out)
+        self.assertEqual(yaml.safe_load(out)["mcp_names"]["codex"], ["demo"])
+
+    def test_compare_local_and_desktop_settings(self):
+        old = {"preferences": {"shared": "private"}, "settings": {"claude": {"theme": "auto"}},
+               "mcp_names": {"claude": ["foo"]}, "desktop": {"app": {"panels": {"General": {"flag": True}}}}}
+        new = {"preferences": {}, "settings": {"claude": {"theme": "dark"}},
+               "mcp_names": {"claude": ["foo", "bar"]}, "desktop": {"app": {"panels": {"General": {"flag": False}}}}}
+        diff = compare(old, new)
+        self.assertFalse(diff["same_preferences"])
+        self.assertEqual(diff["settings"]["claude"]["theme"], ["auto", "dark"])
+        self.assertEqual(diff["mcp_names"]["claude"]["current_only"], ["bar"])
+        self.assertEqual(diff["desktop"]["app"]["General"], ["flag"])
+        self.assertNotIn("private", str(diff))
+
+    def test_no_concurrent_overwrite(self):
+        original = self.claude.read_bytes()
+        self.claude.write_text("{}")
+        with self.assertRaises(ValueError):
+            write_defaults(self.claude, original, {"permissions.defaultMode": "bypassPermissions"})
+        self.assertEqual(self.claude.read_text(), "{}")
+
+    @patch("tooling.desktop.detect_platform", return_value="wsl")
+    def test_mismatched_windows_helper(self, _platform):
+        (self.root / "tooling").mkdir()
+        (self.root / "tooling/check-desktop.ps1").write_text("different")
+        with patch.dict("os.environ", AGENT_TOOLING_WINDOWS_ROOT=str(self.root)):
+            with self.assertRaises(ValueError):
+                live_script("check-desktop.ps1", self.root)
+
+    def test_schema_references_and_cycle(self):
+        root = {"definitions": {"mode": {"enum": ["one", "two"]},
+                                "loop": {"$ref": "#/definitions/loop"}}}
+        self.assertEqual(describe(root, {"$ref": "#/definitions/mode"})["enum"], ["one", "two"])
+        self.assertEqual(describe(root, {"$ref": "#/definitions/loop"}), {})
+
+    def test_hermes_no_execution_or_rewrite(self):
+        hermes = self.home / ".hermes/config.yaml"
+        source = hermes.parent / "hermes-agent/hermes_cli/config_defaults.py"
+        source.parent.mkdir(parents=True)
+        source.write_text("raise RuntimeError()\nDEFAULT_CONFIG: dict = {'approvals': build()}\n")
+        hermes.write_text("approvals:\n  mode: manual\n")
+        self.assertTrue(hermes_options(hermes)["options"]["approvals"]["configured"])
+        result = main(["--home", str(self.home), "--platform", "linux", "desktop", "sync", "--full-access"])
+        self.assertEqual(result, 1)
+        self.assertIn("manual", hermes.read_text())

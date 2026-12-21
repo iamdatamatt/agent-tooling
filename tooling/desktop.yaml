@@ -1,0 +1,289 @@
+# Global user settings only. Access defaults require an explicit desktop command.
+hosts:
+  codex:
+    schema: https://developers.openai.com/codex/config-schema.json
+    access:
+      approval_policy: never
+      sandbox_mode: danger-full-access
+    review: [model, model_reasoning_effort, model_verbosity, web_search, personality]
+    desktop: ChatGPT local machine, Settings > Configuration
+  claude:
+    schema: https://json.schemastore.org/claude-code-settings.json
+    access:
+      permissions.defaultMode: bypassPermissions
+    review: [model, outputStyle, autoMemoryEnabled, effortLevel, theme]
+    desktop: Claude Code tab, Settings > Code > Allow bypass permissions mode
+  agy:
+    schema: https://antigravity.google/schemas/v1/settings.json
+    access:
+      agentMode: accept-edits
+      allowNonWorkspaceAccess: true
+      enableTerminalSandbox: false
+      toolPermission: always-proceed
+      artifactReviewPolicy: always-proceed
+    review: [model, verbosity, colorScheme, notifications]
+    desktop: Antigravity Settings > Permissions > This computer > Turbo
+  hermes:
+    access:
+      approvals.mode: 'off'
+    review: [approvals.cron_mode, approvals.single_query_mode, approvals.unattended_mode]
+    desktop: Use hermes config set approvals.mode off in each intended profile
+guidance:
+  ChatGPT: Personalization > Custom instructions > ChatGPT
+  Codex Cloud: Personalization > Custom instructions > Codex
+  Skydive: Integrations > Skydive > Custom instructions
+  Claude: Your Claude > Instructions for Claude
+  Antigravity: ~/.gemini/GEMINI.md
+  Claude Code: ~/.claude/CLAUDE.md
+  Codex: ~/.codex/AGENTS.md
+  Hermes: SOUL.md
+
+# English accessibility labels only, never save arbitrary UI text.
+choices:
+  claude:
+    Appearance:
+      Contrast:
+      - System
+      - Increased
+      Motion:
+      - System
+      - Reduced
+      Popups:
+      - On-screen
+      - Auto-dismiss
+      Transcript width:
+      - Narrow
+      - Medium
+      - Wide
+      Zoom:
+      - 50%
+      - 67%
+      - 75%
+      - 80%
+      - 90%
+      - 100%
+      - 110%
+      - 125%
+      - 150%
+      - 175%
+      - 200%
+    Capabilities:
+      Speed:
+      - Slow
+      - Normal
+      - Fast
+      Style:
+      - Buttery
+      - Airy
+      - Mellow
+      - Glassy
+      - Rounded
+    Code:
+      Archive inactive sessions:
+      - Never
+      - 1 day
+      - 2 days
+      - 7 days
+      - 14 days
+      - 30 days
+      Keep computer awake for Claude Code:
+      - 'Off'
+      - While working, if plugged in
+      - While working
+      Keep cookies:
+      - Until quit
+      - Shared
+      - Per session
+      Open pull requests automatically:
+      - 'Off'
+      - As draft
+      - Ready for review
+      Output style:
+      - Default
+      - Concise
+      - Explanatory
+      - Learning
+      - Proactive
+      Use Remote Control from your phone and other devices:
+      - 'Off'
+      - Continue and start new sessions
+      - Only continue existing sessions
+      - Only start new sessions
+      When you ask for an unrelated task:
+      - Ask me
+      - Always do it here
+      - Always start a new session
+switches:
+  Antigravity:
+    Appearance:
+    - Verbose
+    - System
+    - Light
+    - Dark
+    - Strong
+    - Seasonal touches
+    Browser:
+    - External Browser
+    - Built-in Browser
+    Environments:
+    - Enable Remote Control
+    General:
+    - Queue until after the current turn.
+    - Send after the current tool call.
+    - Press Enter to send, Shift+Enter for a new line.
+    - Press Ctrl+Enter to send, Enter for a new line.
+    - Prevent sleep
+    - Keep in menu bar
+    - Automatic check for updates
+    Notifications:
+    - Enable notifications for agent
+    - Enable sounds for agent
+  ChatGPT:
+    Appshots:
+    - Play appshot sound effect
+    Browser:
+    - Toggle Browser
+    - Show full URL
+    - Solve CAPTCHAs
+    - Ask where to save downloads
+    - Toggle site tools by default
+    - Toggle full CDP access
+    Code Review:
+    - Automatic review
+    - Exhaustive code review
+    - Use credits for reviews
+    Computer use:
+    - Toggle Microsoft Excel live control
+    - Toggle Microsoft Word live control
+    - Toggle Computer Use
+    Configuration:
+    - Enable tools
+    Data controls:
+    - Improve the model for everyone
+    - Allow Work network access
+    General:
+    - Default permissions are always shown
+    - Show Full access in the composer
+    - Full view by default
+    - Compress local chat history
+    - Persistent mode
+    - Toggle plugins
+    - Update app when idle
+    - Show predictions
+    - Plain text composer
+    - Show context usage in the composer
+    - Queue
+    - Steer
+    - Confetti cannon
+    Git:
+    - Merge
+    - Squash
+    - Always force push
+    - Create draft pull requests
+    - Inline
+    - Detached
+    Import:
+    - Keep imports in sync
+    Notifications:
+    - Enable permission notifications
+    - Enable question notifications
+    - Enable dot notifications
+    Personalization:
+    - Enable ChatGPT memory
+    - Enable Codex memories
+    - Allow memories from tool-assisted chats
+    - Reference my writing style
+    - Enable fast answers
+    - Personalized suggestions
+    - Reference record history
+    - Web search
+    - ChatGPT Voice
+    - Space search
+    - Connector search
+    Voice:
+    - Always show live transcription in ChatGPT
+    - Lower other app audio
+    Worktrees:
+    - Fetch before creating worktrees
+    - Automatically delete old worktrees
+    - Ask before deleting worktrees
+  claude:
+    Appearance:
+    - Dynamic conversations (virtualization)
+    - Scroll to the bottom on send
+    - Single-key shortcuts
+    Capabilities:
+    - Charts and diagrams in chat
+    - Create and edit files
+    - Use the internet while making files
+    - Allow API keys and sign-ins from any organization
+    - Hold to record
+    - Approve by voice
+    - Enable computer use
+    - Unhide apps when Claude finishes
+    - "Suggest connectors when they\u2019d help"
+    - Switch models when a message is flagged
+    - Switch models in Claude Code on this computer
+    - Claude in Chrome
+    Code:
+    - Auto memory
+    - Label sessions by status
+    - Dynamic workflows
+    - Prompt suggestions
+    - Summary and next steps
+    - Auto-fix pull requests
+    - Auto-archive sessions after PR merge or close
+    - Let Claude use the built-in browser
+    - Auto-open files Claude writes
+    - Allow bypass permissions mode
+    - Let cloud sessions use this computer
+    Desktop app:
+    - Run on startup
+    - Keep Claude running in the system tray
+    - Keep computer awake
+    - Pause downloads on metered connections
+    - Ask where to save downloads
+    - Broadcast mode
+    - Dictate anywhere
+    - Open links in built-in browser
+    Notifications:
+    - Finished responses
+    - Questions and permission requests in chats and meetings
+    - Scheduled tasks
+    - Code session updates
+    - Code permission requests
+    - Project activity
+    - Dispatch messages
+    - Scheduled task emails
+    - Mentions and replies
+    - Comments on your artifacts
+    - Artifacts shared with you
+    - Flash the taskbar icon when Claude needs your attention
+    Privacy:
+    - Location metadata
+    - Help improve our AI models
+    Your Claude:
+    - Search and reference chats
+    - Generate memory from chats
+    - Include sensitive topics in memory
+
+# Cross-product intent. Entries are guidance, not permission to change account settings.
+mirror:
+  writing:
+    policy: Use shared text once. Keep safety, workflow and tool instructions local.
+    fields: [ChatGPT custom instructions, Codex Cloud, Skydive, Instructions for Claude, AGENTS.md, CLAUDE.md, GEMINI.md, SOUL.md]
+  access:
+    policy: Explicit user opt-in. Compare hosts.access, Claude Code bypass availability and Antigravity Turbo.
+    exceptions: [managed policies, explicit denial rules, project or session overrides, cloud restrictions]
+  tools:
+    policy: Sync manifest MCP definitions. Keep auth and executable paths per host.
+  memory:
+    policy: Compare switches only. Do not copy learned data.
+  model:
+    policy: Compare reasoning and output preferences by intent. Keep model IDs provider-specific.
+  git:
+    policy: Review draft PRs, auto-fix, cleanup and merge behavior individually. No automatic changes.
+  privacy:
+    policy: Review only. Never restore credentials, trust grants, browsing data or telemetry by default.
+  terminal:
+    policy: Keep shell, shortcuts, WSL connections and workspace folders local.

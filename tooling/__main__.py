@@ -28,6 +28,14 @@ def main(argv: list[str] | None = None) -> int:
     i.add_argument("action", choices=["show", "copy"])
     i.add_argument("target", choices=["skydive", "claude-desktop"])
 
+    desktop = sub.add_parser("desktop", parents=[common], help="Check and back up desktop and CLI settings.")
+    desktop.add_argument("action", choices=["doctor", "backup", "sync"])
+    desktop.add_argument("--live", action="store_true", help="Check open ChatGPT desktop instruction fields.")
+    desktop.add_argument("--compare", type=Path, help="Compare with a previous desktop inventory during backup.")
+    desktop.add_argument("--schemas", action="store_true", help="Include options from public CLI schemas.")
+    desktop.add_argument("--full-access", action="store_true", help="Compare against unrestricted CLI defaults.")
+    desktop.add_argument("--apply", action="store_true", help="Apply requested CLI defaults to this user.")
+
     d = sub.add_parser("doctor", parents=[common], help="Check repo, harness config drift, auth, and servers.")
     d.add_argument("--quiet", action="store_true", help="Print one line only when drift is found.")
     d.add_argument("--verbose", action="store_true")
@@ -55,6 +63,23 @@ def main(argv: list[str] | None = None) -> int:
         args.home = args.home.expanduser().resolve()
     args.platform = getattr(args, "platform", None)
 
+    if args.cmd == "desktop":
+        import subprocess
+        import requests
+        import yaml
+        from .desktop import run_desktop
+
+        if (args.apply and args.action != "sync") or (args.action == "sync" and not args.full_access):
+            ap.error("Use desktop sync --full-access [--apply] for permission changes.")
+        if (args.live and args.action == "sync") or ((args.schemas or args.compare) and args.action != "backup"):
+            ap.error("Use --live with doctor or backup and --schemas or --compare with backup.")
+        if args.action == "backup" and args.full_access:
+            ap.error("Backup records the current settings. Omit --full-access.")
+        try:
+            return run_desktop(args)
+        except (ValueError, TypeError, OSError, yaml.YAMLError, subprocess.SubprocessError, requests.RequestException) as exc:
+            print(f"Desktop {args.action} stopped ({type(exc).__name__}). Check settings and requested integrations.")
+            return 1
     if args.cmd == "bootstrap":
         from .bootstrap import run_bootstrap
 

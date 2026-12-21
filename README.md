@@ -93,3 +93,9 @@ instructions. Substitute `claude-desktop` for Claude personal instructions.
 Copy replaces the clipboard. The desktop commands only include shared text and
 the selected override. They do not read app settings, change memory, or verify
 that the text has been pasted.
+
+### Desktop and CLI settings
+
+See [desktop inventory and access defaults](docs/desktop.md) for private YAML
+snapshots, schema options, drift checks, and optional Windows UI inspection.
+The regular sync command never changes approval or sandbox defaults.

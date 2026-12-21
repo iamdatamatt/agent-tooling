@@ -244,6 +244,14 @@ def run_doctor(
     except (ValueError, OSError):
         issues.append("check private preferences and managed instruction files")
 
+    if manifest.get("check_full_access") is True:
+        from .desktop import changes
+        try:
+            for name, _, _, diff in changes(explicit_home, plat):
+                issues.append(f"{name}: access default differs ({', '.join(diff)})")
+        except (OSError, ValueError, TypeError, yaml.YAMLError):
+            issues.append("cannot check access defaults")
+
     # 4. Auth checks (presence only, never print secrets)
     for mcp_name, spec in mcps.items():
         preset = "workspace" if mcp_name == "google_workspace" else "ga4_gsc"
