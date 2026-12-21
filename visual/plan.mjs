@@ -57,6 +57,7 @@ export function validate(raw, attached, blocked = blockedOrigins()) {
           'slow',
           'reducedMotion',
           'fixtureReadPaths',
+          'fixtureQueryKeys',
         ]),
   ]);
   const plan = {
@@ -94,6 +95,25 @@ export function validate(raw, attached, blocked = blockedOrigins()) {
     'insecure target'
   );
   plan.url = url.href;
+  if ('fixtureQueryKeys' in plan) {
+    const keys = plan.fixtureQueryKeys;
+    check(
+      !attached &&
+        !plan.warm &&
+        plan.fixtureReadPaths &&
+        Array.isArray(plan.assetOrigins) &&
+        !plan.assetOrigins.length &&
+        Array.isArray(keys) &&
+        keys.length > 0 &&
+        keys.length <= 8 &&
+        new Set(keys).size === keys.length &&
+        keys.every(
+          (k) =>
+            typeof k === 'string' && /^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/.test(k)
+        ),
+      'fixture query keys'
+    );
+  }
   if ('fixtureReadPaths' in plan) {
     check(
       !attached &&

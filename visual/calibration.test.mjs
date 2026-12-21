@@ -362,3 +362,44 @@ test('POST reads need an explicit path on a marked, isolated loopback fixture', 
   assert.deepEqual(received, ['/report?period=day']);
   assert.ok(r.blocked > 0);
 });
+
+test('only an isolated marked fixture can normalize startup query keys once', async (t) => {
+  const server = createServer((req, res) => {
+    res.writeHead(200, {
+      'Content-Type': 'text/html',
+      ...(req.url === '/unmarked' ? {} : { 'X-Audit-Fixture': 'synthetic' }),
+    }).end(`<h1>Test</h1><script>
+      history.replaceState(null,'','?tab=fixtureValue');
+      if(location.pathname==='/again') history.replaceState(null,'','?tab=second');
+    </script>`);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port + '/';
+  const plan = {
+    url,
+    fixtureReadPaths: ['/report'],
+    fixtureQueryKeys: ['tab'],
+    settleMs: 300,
+    width: 480,
+    height: 320,
+  };
+  for (const changes of [
+    { warm: true },
+    { url: origin },
+    { fixtureQueryKeys: ['tab', 'tab'] },
+    { assetOrigins: ['https://example.org'] },
+  ])
+    assert.throws(() => validate({ ...plan, ...changes }, false, []));
+  assert.throws(() => validate(plan, true, []));
+  const result = await run(plan, scratch(t));
+  assert.doesNotMatch(JSON.stringify(result), /fixtureValue/);
+  assert.ok(Array.isArray(result.frameGaps));
+  for (const changes of [
+    { url: url + 'unmarked' },
+    { url: url + 'again' },
+    { fixtureQueryKeys: ['other'] },
+  ])
+    await assert.rejects(run({ ...plan, ...changes }, scratch(t)));
+});
