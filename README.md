@@ -168,3 +168,14 @@ parity:
 - On Windows, `windows_agy_manifest` adds selected directories to Antigravity's global skills.json during sync. This works when junctions are skipped. Enable it only for sources whose include lists should be managed. Add `hermes_mcp_profiles: [research]` separately to the local manifest to extend the shared MCP set to an existing trusted profile. Keep profile credentials separate.
 - Use exact plugin IDs (`name@marketplace`) in the retired lists after reviewing their other capabilities. Sync disables retired Codex registrations. Doctor reports enabled retired Claude plugins so you can use the vendor CLI to disable them. For Codex plugins in `prefer_local`, sync adds file-specific disable rules for overlaps with locked skills. The plugin connection stays installed. Review previously disabled paths when retiring a registry source. Use retired Hermes prefixes to detect legacy copies like `vendor-example` alongside `example`.
 - For a desktop check, open ChatGPT Settings > Plugins > Skills and Antigravity Plugins > Installed > Skills & Rules. Run `python -m tooling desktop doctor --live-skills` against these English UI panels. This compares labels and the ChatGPT enabled count. Use `desktop backup --live` separately with the three Settings windows open for allowlisted preferences and Claude guidance. These controls can change with app versions. Regular cloud chats have separate skill stores.
+
+## Pull request checks
+
+Linux, Windows, visual tests and secret scanning run on every PR. Native macOS
+tests also run unless the only changes are to `README.md`, `SECURITY.md`,
+`.github/PULL_REQUEST_TEMPLATE.md` or Markdown files directly under `docs/`.
+An empty or unreadable diff still runs macOS. Renaming code into a documentation
+path counts as a code change.
+
+Once you're ready to merge, choose **Enable auto-merge** on the PR to let
+GitHub merge it when all required checks pass.
