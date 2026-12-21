@@ -27,7 +27,7 @@ def preferences(repo: Path) -> dict[str, str]:
         if not isinstance(data, dict) or not data.get("shared"):
             raise ValueError
         for name, value in data.items():
-            if name not in ("shared", "skydive", "claude-desktop", "cli"):
+            if name not in ("shared", "skydive", "claude-desktop", "cli", "agents"):
                 raise ValueError
             if not isinstance(value, str) or not value.strip() or "agent-tooling-sync:" in value:
                 raise ValueError
@@ -39,7 +39,11 @@ def preferences(repo: Path) -> dict[str, str]:
 def render(prefs: dict[str, str], target: str) -> str:
     if not prefs:
         raise ValueError("Set preferences_file in manifest.local.yaml first.")
-    return "\n\n".join(filter(None, [prefs["shared"], prefs.get(target)]))
+    parts = [prefs["shared"]]
+    if target == "cli":
+        parts.append(prefs.get("agents", ""))
+    parts.append(prefs.get(target, ""))
+    return "\n\n".join(filter(None, parts))
 
 
 def snapshot(home: Path, prefs: dict[str, str]) -> Path:

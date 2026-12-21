@@ -329,7 +329,7 @@ def instruction_changes(
     if prefs:
         for soul in [hermes / "SOUL.md", *sorted((hermes / "profiles").glob("*/SOUL.md"))]:
             if soul.is_file() and not soul.is_symlink() and soul.resolve().is_relative_to(hermes.resolve()):
-                targets[soul] = ("Hermes", f"{MARKER_START}\n{prefs['shared']}\n{MARKER_END}\n")
+                targets[soul] = ("Hermes", f"{MARKER_START}\n{render(prefs, 'agents')}\n{MARKER_END}\n")
     changes = []
     for path, (label, content) in targets.items():
         existing = path.read_text(encoding="utf-8") if path.exists() else ""

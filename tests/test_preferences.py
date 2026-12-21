@@ -20,7 +20,7 @@ class PreferenceTests(unittest.TestCase):
         self.repo = self.root / "repo"
         self.repo.mkdir()
         self.file = self.root / "private.yaml"
-        self.file.write_text("shared: private-example\nskydive: voice-only\ncli: terminal-only\n")
+        self.file.write_text("shared: private-example\nagents: agent-only\nskydive: voice-only\ncli: terminal-only\n")
         (self.repo / "manifest.yaml").write_text("mcp_servers: {}")
         (self.repo / "manifest.local.yaml").write_text(yaml.safe_dump({"preferences_file": str(self.file)}))
         python = self.repo / ".venv/bin/python"
@@ -45,6 +45,9 @@ class PreferenceTests(unittest.TestCase):
         self.assertTrue(soul.read_text().startswith("Keep this"))
         self.assertIn("private-example", soul.read_text())
         self.assertNotIn("terminal-only", soul.read_text())
+        self.assertEqual(soul.read_text().count("agent-only"), 1)
+        for name in (".codex/AGENTS.md", ".claude/CLAUDE.md", ".gemini/GEMINI.md"):
+            self.assertEqual((self.home / name).read_text().count("agent-only"), 1)
         codex = self.home / ".codex/AGENTS.md"
         self.assertIn("terminal-only", codex.read_text())
         self.assertNotIn("voice-only", codex.read_text())

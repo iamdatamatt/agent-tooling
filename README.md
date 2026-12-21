@@ -75,12 +75,13 @@ respective native paths. Keep this YAML file local and free of credentials.
 shared: "Lead with the answer."
 skydive: "Keep spoken updates short."
 claude-desktop: "Use brief headings."
+agents: "Use repository conventions when reviewing code."
 cli: "Explain non-obvious commands."
 ```
 
 Only `shared` is required. Preview with `python -m tooling sync`. Applying it updates
-managed sections of global Codex, Claude Code and Antigravity guidance (shared + cli)
-and existing Hermes SOUL.md files including local profiles (shared only). Existing
+managed sections of global Codex, Claude Code and Antigravity guidance (shared + agents + cli)
+and existing Hermes SOUL.md files including local profiles (shared + agents). Existing
 Hermes profile tools are unchanged. Reapply on each host after editing the file.
 Each distinct applied version is backed up as plain YAML in
 `~/.config/agent-tooling/backups/`. Restore by copying a snapshot to the private
