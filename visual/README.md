@@ -1,6 +1,6 @@
 # Record a browser walkthrough
 
-Use [browser setup](../docs/browsers.md) first. Interactive Playwright MCP is for exploration. The recorder captures one reviewed URL per run with a WebM, timestamped JPEG frames, PNG checkpoints, a filmstrip and a local viewer. It works from any trusted client with shell and image access. Inspect the actual images before reporting a visual finding.
+Use [browser setup](../docs/browsers.md) first. Interactive Playwright MCP is for exploration. The recorder captures one reviewed document per run with a WebM, timestamped JPEG frames, PNG checkpoints, a filmstrip and a local viewer. It works from any trusted client with shell and image access. Inspect the actual images before reporting a visual finding.
 
 | Goal | Interactive MCP | Recorder flags |
 | --- | --- | --- |
@@ -55,7 +55,7 @@ mcp_servers:
 ## Plans and evidence
 
 - Use HTTPS or a loopback server. Omit credentials, private identifiers, queries and sensitive fragments. `settleMs` defaults to 1500 after DOM readiness. `fps` defaults to 30. Each action adds a checkpoint after 250 ms. Use short plans with explicit waits for slower states. PNG capture can wait up to two seconds for fonts. Compare `startMs` to `ms` and check `missedSnapshots`.
-- Actions include `hover` and `click` with a reviewed selector, vertical `scroll` in CSS pixels, `wait` in milliseconds and `key` with Escape, Tab, Shift+Tab, PageDown, PageUp, ArrowDown, ArrowUp, Home or End. Use separate plans for different routes. Unexpected main-frame navigation or unsupported actions stop the run. Recheck the current URL and effects before every live interaction.
+- Actions include `hover` and `click` with a reviewed selector, vertical `scroll` in CSS pixels, `wait` in milliseconds and `key` with Escape, Tab, Shift+Tab, PageDown, PageUp, ArrowDown, ArrowUp, Home or End. To capture a reviewed same-document tab or SPA transition, include its exact same-origin destination on the click, for example `{"type":"click","selector":"#more","to":"/items#more"}`. Use a separate plan for each full navigation. Unexpected main-frame navigation or unsupported actions stop the run. Recheck the current URL and effects before every live interaction.
 - Isolated plans also accept `width` and `height` (1440 × 900 by default), `mobile` for touch and mobile viewport emulation, `theme` set to light or dark, `reducedMotion`, `warm` for a priming visit before reload and `slow` for simulated 150 ms latency and 200 KB/s download. Use separate matched runs. Check observed cache hits, viewport and media preferences. Mobile emulation still uses Chromium.
 - Chrome plans use the existing viewport and preferences. Set `profile` to Default or Profile N if needed. Manual selection starts with the visible state. It cannot recover the original load. Only manual plans accept `reload: true` for a verified safe refresh. Chrome and routed MCP sessions can bypass normal browser caching. Use isolated recorder runs for cache comparisons.
 - Inspect `report.json`, `filmstrip.jpg`, `screenshots/`, `frames/` and `recording.webm`. The viewer jumps from events to the first available frame at or after each timestamp. Frame cadence varies with changes and load. The filmstrip samples a subset. Check adjacent images for brief flashes. Timestamps are milliseconds from recording setup. Subtract `metrics.navigationMs` for time from navigation. Check actual frame dimensions and gaps. Capture limits include 3,000 frames and 300 MiB of JPEGs.
@@ -63,7 +63,9 @@ mcp_servers:
 
 ## Boundaries and cleanup
 
-The recorder restricts intercepted requests to read methods, same-origin resources and explicitly reviewed static `assetOrigins`. In automatic mode these additional origins must also appear on the local allowlist. Isolated runs block service workers, intercepted subframe loads, WebSockets and cross-origin navigation including redirected requests. A blocked dependency may change what is rendered.
+For verified synthetic fixtures only, an isolated plan may set `"fixtureReadPaths":["/api/report/search"]` to allow an exact same-origin read-only POST path for fetch and XHR. Verify the server and handlers first. This requires an explicit port on 127.0.0.1 and a document response marked `X-Audit-Fixture: synthetic`. Queries are allowed on these resource requests. No credentials, real data or production bindings may be present. The header alone cannot establish isolation.
+
+Otherwise the recorder restricts intercepted requests to read methods, same-origin resources and explicitly reviewed static `assetOrigins`. In automatic mode these additional origins must also appear on the local allowlist. Isolated runs block service workers, intercepted subframe loads, WebSockets and cross-origin navigation including redirected requests. A blocked dependency may change what is rendered.
 
 The controls reduce accidental access. They cannot enforce read-only behavior on arbitrary sites. Signed-in Chrome routing may miss redirects, service workers, popups or sockets. A sign-in screen may appear before detection. Use only preverified journeys. Stop on identity prompts, unexpected changes or sensitive data. Never rely on these filters alone to isolate prohibited systems. MCP has broader permissions than the recorder.
 

@@ -56,6 +56,7 @@ export function validate(raw, attached, blocked = blockedOrigins()) {
           'warm',
           'slow',
           'reducedMotion',
+          'fixtureReadPaths',
         ]),
   ]);
   const plan = {
@@ -93,6 +94,24 @@ export function validate(raw, attached, blocked = blockedOrigins()) {
     'insecure target'
   );
   plan.url = url.href;
+  if ('fixtureReadPaths' in plan) {
+    check(
+      !attached &&
+        url.hostname === '127.0.0.1' &&
+        url.port &&
+        Array.isArray(plan.fixtureReadPaths) &&
+        plan.fixtureReadPaths.length > 0 &&
+        plan.fixtureReadPaths.length <= 20 &&
+        plan.fixtureReadPaths.every(
+          (p) =>
+            typeof p === 'string' &&
+            /^\/[a-zA-Z0-9._~/-]+$/.test(p) &&
+            !p.includes('//') &&
+            new URL(p, url).pathname === p
+        ),
+      'loopback reads'
+    );
+  }
   check(
     Array.isArray(plan.assetOrigins) && plan.assetOrigins.length <= 20,
     'asset origins'
@@ -137,7 +156,18 @@ export function validate(raw, attached, blocked = blockedOrigins()) {
         break;
       case 'hover':
       case 'click':
-        exactKeys(a, ['type', 'selector']);
+        exactKeys(
+          a,
+          a.type === 'click' ? ['type', 'selector', 'to'] : ['type', 'selector']
+        );
+        if ('to' in a) {
+          check(
+            typeof a.to === 'string' &&
+              /^\/(?!\/)[a-zA-Z0-9._~/-]*(?:#[a-zA-Z0-9._~/-]+)?$/.test(a.to) &&
+              new URL(a.to, url).href === url.origin + a.to,
+            'same-document destination'
+          );
+        }
         check(
           typeof a.selector === 'string' &&
             a.selector.length > 0 &&
