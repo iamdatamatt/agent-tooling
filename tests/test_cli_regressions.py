@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from tooling.__main__ import main
 from tooling.doctor import _git_behind_count, run_doctor
-from tooling.hooks import run_hooks
+from tooling.hooks import _claude_hook_command, _legacy_commands, run_hooks
 from tooling.manifest import REPO_ROOT, load_manifest, resolve_mcps, venv_python
 
 
@@ -96,6 +96,37 @@ class CliRegressionTests(unittest.TestCase):
                 groups = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
                 self.assertIn({"matcher": "startup", "hooks": [before, after]}, groups)
                 self.assertEqual(sum(len(g["hooks"]) for g in groups), 2 if action == "uninstall" else 3)
+
+    def test_claude_hook_replaces_every_legacy_command(self) -> None:
+        settings = self.home / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        for plat in ("linux", "win"):
+            current = _claude_hook_command(self.repo, plat)
+            legacy = _legacy_commands(self.repo, plat)
+            self.assertNotIn(current, legacy)
+            for command in legacy:
+                for action, expected in (("install", [current]), ("uninstall", [])):
+                    with self.subTest(plat=plat, command=command, action=action), redirect_stdout(StringIO()):
+                        group = {"hooks": [{"type": "command", "command": command}]}
+                        settings.write_text(json.dumps({"hooks": {"SessionStart": [group]}}), encoding="utf-8")
+                        run_hooks(action, repo_root=self.repo, plat=plat, home=self.home, apply=True)
+                        groups = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
+                        self.assertEqual([h["command"] for g in groups for h in g["hooks"]], expected)
+
+    def test_claude_hook_reports_drift_without_failing(self) -> None:
+        package = self.repo / "tooling"
+        package.mkdir(parents=True)
+        (package / "__init__.py").touch()
+        (package / "__main__.py").write_text(
+            "def main():\n    print('DRIFT')\n    return 1\n"
+            "if __name__ == '__main__':\n    raise SystemExit(main())\n", encoding="utf-8",
+        )
+        plat = "win" if os.name == "nt" else "linux"
+        for hook_plat in {plat, "win"}:
+            with self.subTest(plat=hook_plat), patch("tooling.hooks.venv_python", return_value=Path(sys.executable)):
+                command = _claude_hook_command(self.repo, hook_plat)
+                result = subprocess.run(command, shell=True, capture_output=True, text=True, cwd=self.home)
+                self.assertEqual((result.returncode, result.stdout.strip()), (0, "DRIFT"), result.stderr)
 
     def test_doctor_continues_after_malformed_harness_config(self) -> None:
         py = venv_python(self.repo, "linux")
