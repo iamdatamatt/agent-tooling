@@ -16,7 +16,7 @@ import { chromium } from 'playwright';
 import { validate, createRoot } from './plan.mjs';
 import { summarize } from './metrics.mjs';
 import { startLab } from './fixtures/demo.mjs';
-import { run } from './audit.mjs';
+import { run, permitsDependency } from './audit.mjs';
 
 const origin = 'https://example.org';
 test('rejects unsafe origins, secrets, unsupported actions and ambiguous attachment', () => {
@@ -402,4 +402,92 @@ test('only an isolated marked fixture can normalize startup query keys once', as
     { fixtureQueryKeys: ['other'] },
   ])
     await assert.rejects(run({ ...plan, ...changes }, scratch(t)));
+});
+
+test('keeps read-only data dependencies separate from static assets and navigation', () => {
+  const url = 'https://example.net/';
+  const tile = new URL(origin + '/tile/1/2');
+  const plan = validate({ url, dataOrigins: [origin] }, true, []);
+  for (const kind of ['fetch', 'xhr']) {
+    for (const method of ['GET', 'HEAD', 'OPTIONS'])
+      assert.equal(permitsDependency(plan, tile, method, kind), true);
+    for (const method of ['POST', 'PUT', 'DELETE', 'PATCH'])
+      assert.equal(permitsDependency(plan, tile, method, kind), false);
+    for (const target of [
+      'https://other.example.org',
+      'https://user@example.org',
+      'http://example.org',
+    ])
+      assert.equal(
+        permitsDependency(plan, new URL(target), 'GET', kind),
+        false
+      );
+  }
+  for (const kind of [
+    'script',
+    'document',
+    'websocket',
+    'image',
+    'eventsource',
+  ])
+    assert.equal(permitsDependency(plan, tile, 'GET', kind), false);
+  const assets = validate({ url, assetOrigins: [origin] }, false, []);
+  assert.equal(permitsDependency(assets, tile, 'GET', 'image'), true);
+  assert.equal(permitsDependency(assets, tile, 'GET', 'fetch'), false);
+  for (const dataOrigins of [
+    [origin],
+    ['https://*.example.net'],
+    ['https://example.net/path'],
+    ['http://example.net'],
+    origin,
+    null,
+    Array(21).fill(url),
+  ])
+    assert.throws(() => validate({ url, dataOrigins }, true, [origin]));
+  assert.throws(() =>
+    validate(
+      {
+        url: 'http://127.0.0.1:5555/',
+        fixtureReadPaths: ['/data'],
+        dataOrigins: [origin],
+      },
+      false,
+      []
+    )
+  );
+});
+
+test('counts denied fetches separately from HTTP errors without keeping URLs', async (t) => {
+  const server = createServer((req, res) => {
+    if (req.url === '/')
+      return res
+        .writeHead(200, { 'Content-Type': 'text/html' })
+        .end(
+          '<script>fetch("https://outside.invalid/private-marker").catch(()=>{});fetch("/missing-marker")</script>'
+        );
+    res.writeHead(503).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const out = scratch(t);
+  const r = await run(
+    { url: 'http://127.0.0.1:' + server.address().port + '/', settleMs: 500 },
+    out
+  );
+  assert.equal(
+    r.dependencies.find((x) => x.source === 'other' && x.kind === 'fetch/xhr')
+      .blocked,
+    1
+  );
+  assert.equal(
+    r.dependencies.find((x) => x.source === 'site' && x.kind === 'fetch/xhr')
+      .httpErrors,
+    1
+  );
+  for (const file of ['report.json', 'index.html'])
+    assert.doesNotMatch(
+      readFileSync(join(out, file), 'utf8'),
+      /outside\.invalid|private-marker|missing-marker/
+    );
 });

@@ -44,6 +44,7 @@ export function validate(raw, attached, blocked = blockedOrigins()) {
     'url',
     'actions',
     'assetOrigins',
+    'dataOrigins',
     'settleMs',
     'fps',
     ...(attached
@@ -63,6 +64,7 @@ export function validate(raw, attached, blocked = blockedOrigins()) {
   const plan = {
     actions: [],
     assetOrigins: [],
+    dataOrigins: [],
     settleMs: 1500,
     fps: 30,
     ...(attached
@@ -103,6 +105,8 @@ export function validate(raw, attached, blocked = blockedOrigins()) {
         plan.fixtureReadPaths &&
         Array.isArray(plan.assetOrigins) &&
         !plan.assetOrigins.length &&
+        Array.isArray(plan.dataOrigins) &&
+        !plan.dataOrigins.length &&
         Array.isArray(keys) &&
         keys.length > 0 &&
         keys.length <= 8 &&
@@ -136,14 +140,21 @@ export function validate(raw, attached, blocked = blockedOrigins()) {
     Array.isArray(plan.assetOrigins) && plan.assetOrigins.length <= 20,
     'asset origins'
   );
-  for (const origin of plan.assetOrigins) {
+  check(
+    Array.isArray(plan.dataOrigins) &&
+      plan.dataOrigins.length <= 20 &&
+      !(plan.fixtureReadPaths && plan.dataOrigins.length),
+    'data origins'
+  );
+  for (const origin of [...plan.assetOrigins, ...plan.dataOrigins]) {
     const asset = new URL(origin);
     check(
       asset.origin === origin &&
         asset.protocol === 'https:' &&
+        !/[;*{}]/.test(origin) &&
         !asset.hostname.endsWith('.') &&
         !blocked.includes(origin),
-      'asset origin'
+      'dependency origin'
     );
   }
   if (attached) {

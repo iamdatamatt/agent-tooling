@@ -11,12 +11,36 @@ import { filmstrip } from './filmstrip.mjs';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const numbered = (i) => String(i).padStart(5, '0');
 
+// External data reads are a separate opt-in from loading static assets.
+export function permitsDependency(plan, url, method, kind) {
+  if (
+    url.protocol !== 'https:' ||
+    url.username ||
+    url.password ||
+    !['GET', 'HEAD', 'OPTIONS'].includes(method)
+  )
+    return false;
+  if (kind === 'fetch' || kind === 'xhr')
+    return plan.dataOrigins.includes(url.origin);
+  return (
+    [
+      'image',
+      'font',
+      'stylesheet',
+      'media',
+      'script',
+      'manifest',
+      'texttrack',
+    ].includes(kind) && plan.assetOrigins.includes(url.origin)
+  );
+}
+
 // Isolated mode intercepts each network hop, including redirects. This is additional
 // protection for reviewed plans, not a sandbox for untrusted URLs or actions.
 async function guard(page, plan, report, attached) {
   let session;
   const origin = new URL(plan.url).origin;
-  const assets = new Set(plan.assetOrigins);
+
   let loading = false;
   let failure;
   let expected = plan.url;
@@ -33,13 +57,45 @@ async function guard(page, plan, report, attached) {
       }
     });
   }
+  // Keep only plan positions and browser resource classes. Do not persist URLs.
+  function record(url, kind, event) {
+    const data = ['fetch', 'xhr'].includes(kind);
+    // CDP can label a Playwright fetch as XHR when interception pauses it.
+    if (data) kind = 'fetch/xhr';
+    const index = (data ? plan.dataOrigins : plan.assetOrigins).indexOf(
+      url.origin
+    );
+    const source =
+      url.origin === origin
+        ? 'site'
+        : index < 0
+          ? 'other'
+          : (data ? 'data-' : 'asset-') + (index + 1);
+    let row = report.dependencies.find(
+      (r) => r.source === source && r.kind === kind
+    );
+    if (!row) {
+      row = {
+        source,
+        kind,
+        requests: 0,
+        blocked: 0,
+        responses: 0,
+        httpErrors: 0,
+        failed: 0,
+      };
+      report.dependencies.push(row);
+    }
+    row[event]++;
+  }
+  const observeRequest = (request, event) =>
+    record(new URL(request.url()), request.resourceType(), event);
+  page.on('request', (request) => observeRequest(request, 'requests'));
   function permitted(method, address, kind, main) {
     const url = new URL(address);
     const doc = kind === 'document';
     const local = url.origin === origin;
-    const asset =
-      assets.has(url.origin) &&
-      ['image', 'font', 'stylesheet', 'media', 'script'].includes(kind);
+    const dependency = permitsDependency(plan, url, method, kind);
     const initial = loading && address === plan.url.split('#')[0];
     const syntheticRead =
       verifiedFixture &&
@@ -49,11 +105,12 @@ async function guard(page, plan, report, attached) {
       plan.fixtureReadPaths.includes(url.pathname);
     const allowed =
       (['GET', 'HEAD', 'OPTIONS'].includes(method) || syntheticRead) &&
-      (doc ? main && initial : local || asset) &&
+      (doc ? main && initial : local || dependency) &&
       !url.username &&
       !url.password;
     if (!allowed) {
       report.blocked++;
+      record(url, kind, 'blocked');
       if (doc && main) failure = 'navigation';
     }
     return allowed;
@@ -125,9 +182,16 @@ async function guard(page, plan, report, attached) {
     void download.cancel().catch(() => {});
   });
   page.on('response', (r) => {
-    if (r.status() >= 400) report.httpErrors++;
+    observeRequest(r.request(), 'responses');
+    if (r.status() >= 400) {
+      report.httpErrors++;
+      observeRequest(r.request(), 'httpErrors');
+    }
   });
-  page.on('requestfailed', () => report.failedRequests++);
+  page.on('requestfailed', (request) => {
+    report.failedRequests++;
+    observeRequest(request, 'failed');
+  });
   page.on('pageerror', () => report.pageErrors++);
   page.on('framenavigated', (f) => {
     if (f !== page.mainFrame() || f.url() === expected) return;
@@ -240,9 +304,11 @@ export async function run(raw, out, attached = false, auto = false) {
     automatic = (await import('./auto-env.cjs')).default;
     const allowed = automatic.loadOrigins();
     if (
-      ![new URL(plan.url).origin, ...plan.assetOrigins].every((origin) =>
-        allowed.includes(origin)
-      )
+      ![
+        new URL(plan.url).origin,
+        ...plan.assetOrigins,
+        ...plan.dataOrigins,
+      ].every((origin) => allowed.includes(origin))
     )
       throw new Error('Origin excluded');
   }
@@ -267,6 +333,7 @@ export async function run(raw, out, attached = false, auto = false) {
     missedSnapshots: 0,
     failedRequests: 0,
     blocked: 0,
+    dependencies: [],
     httpErrors: 0,
     pageErrors: 0,
     actions: [],

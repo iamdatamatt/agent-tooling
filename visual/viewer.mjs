@@ -17,6 +17,7 @@ export function viewer(r) {
       failedRequests: r.failedRequests,
       missedSnapshots: r.missedSnapshots,
       blocked: r.blocked,
+      dependencies: r.dependencies,
       httpErrors: r.httpErrors,
       pageErrors: r.pageErrors,
       dropped: r.metrics.dropped,
