@@ -272,7 +272,21 @@ def run_doctor(
             infos.append(cli_info)
 
     # 5b. Local/private skill sources (from manifest.local.yaml or manifest.yaml)
-    skill_sources = resolve_skill_sources(manifest, home=home, plat=plat)
+    try:
+        from .skills import report_issue
+        from .sync import skill_profiles
+
+        skill_sources = resolve_skill_sources(manifest, home=home, plat=plat)
+        if issue := report_issue(manifest, home):
+            issues.append(issue)
+        for profile, config in skill_profiles(manifest, paths["hermes"]).items():
+            _, dirs = _read_harness_servers("hermes", config)
+            for key, src in skill_sources.items():
+                if src.get("locked") and _norm_dir(src["path"]) not in dirs:
+                    issues.append(f"Hermes/{profile}: missing external_dir for {key}")
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        issues.append(f"Skill registry error: {exc}")
+        skill_sources = {}
     cache_file = repo_root / CACHE_FILE
     for src_name, src in skill_sources.items():
         src_path: Path = src["path"]

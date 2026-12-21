@@ -52,6 +52,13 @@ def main(argv: list[str] | None = None) -> int:
     h.add_argument("action", choices=["install", "uninstall"])
     h.add_argument("--apply", action="store_true")
 
+    skills = sub.add_parser("skills", parents=[common], help="Manage locked GitHub skills.")
+    skills.add_argument("action", choices=["status", "check", "diff", "update", "install"])
+    skills.add_argument("source", nargs="?")
+    skills.add_argument("--revision")
+    skills.add_argument("--apply", action="store_true")
+    skills.add_argument("--report", action="store_true")
+
     args = ap.parse_args(argv)
 
     # Child parsers must not replace options already parsed on the parent.
@@ -63,6 +70,16 @@ def main(argv: list[str] | None = None) -> int:
         args.home = args.home.expanduser().resolve()
     args.platform = getattr(args, "platform", None)
 
+    if args.cmd == "skills":
+        import subprocess
+        import yaml
+        from .skills import run
+
+        try:
+            return run(args)
+        except (OSError, ValueError, subprocess.SubprocessError, yaml.YAMLError) as exc:
+            print(f"Skills stopped. {exc}")
+            return 2
     if args.cmd == "desktop":
         import subprocess
         import requests
@@ -100,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
             ap.error(str(exc))
         return 0
     if args.cmd == "sync":
+        import yaml
         from .sync import run_sync
 
         try:
@@ -111,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
                 prune=args.prune,
                 skip_instructions=args.skip_instructions,
             )
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, yaml.YAMLError) as exc:
             print(f"Sync stopped. {exc}")
             return 1
     if args.cmd == "doctor":

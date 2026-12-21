@@ -160,6 +160,12 @@ def resolve_skill_sources(
             "targets": targets,
             "hermes_external_dir": bool(cfg.get("hermes_external_dir", True)),
         }
+    if manifest.get("skill_registry"):
+        from .skills import sources
+        locked = sources(manifest, home)
+        if resolved.keys() & locked.keys():
+            raise ValueError("Duplicate local and registry source names")
+        resolved.update(locked)
     return resolved
 
 

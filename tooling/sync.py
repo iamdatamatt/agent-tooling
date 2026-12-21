@@ -394,12 +394,21 @@ def _unlink_dir_link(path: Path, plat: str) -> None:
         path.unlink()
 
 
+def skill_profiles(manifest, config):
+    profiles = manifest.get("hermes_skill_profiles", [])
+    if not isinstance(profiles, list) or not all(isinstance(n, str) and re.fullmatch(r"[a-zA-Z0-9_-]+", n)
+                                                for n in profiles):
+        raise ValueError("Expected a list of Hermes profile names")
+    return {n: config.parent / "profiles" / n / "config.yaml" for n in profiles}
+
+
 def sync_hermes_external_dirs(
     cfg_path: Path,
     skill_sources: dict[str, dict[str, Any]],
     apply: bool,
+    profile: str = "",
 ) -> list[str]:
-    label = "Hermes"
+    label = f"Hermes/{profile}" if profile else "Hermes"
     wanted = [
         (name, src["path"].resolve())
         for name, src in skill_sources.items()
@@ -428,9 +437,12 @@ def sync_hermes_external_dirs(
     if apply and updated != existing:
         backup_file(cfg_path)
         hermes_exe = shutil.which("hermes")
-        use_cli = hermes_exe is not None and cfg_path == hermes_config_path(Path.home(), detect_platform())
-        if use_cli:
-            subprocess.run([hermes_exe, "config", "set", "skills.external_dirs", json.dumps(updated)], check=True)
+        native = hermes_config_path(Path.home(), detect_platform())
+        if profile:
+            native = native.parent / "profiles" / profile / "config.yaml"
+        if hermes_exe and cfg_path == native:
+            flags = ["-p", profile] if profile else []
+            subprocess.run([hermes_exe, *flags, "config", "set", "skills.external_dirs", json.dumps(updated)], check=True)
         else:
             skills_cfg["external_dirs"] = updated
             cfg_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
@@ -477,6 +489,10 @@ def sync_skill_sources(
             if dst.resolve() == skill_dir:
                 actions.append(f"[Skills:{name}] SKIP   {dst} (in sync)")
                 continue
+            if skill_sources[name].get("locked"):
+                actions.append(f"[Skills:{name}] CONFLICT {dst} (foreign link)")
+                complete = False
+                continue
         verb = "UPDATE" if exists else "LINK  "
         actions.append(f"[Skills:{name}] {verb} {dst}")
         if apply:
@@ -502,6 +518,7 @@ def run_sync(
     manifest = load_manifest(repo_root)
     mcps = resolve_mcps(manifest, repo_root=repo_root, plat=plat)
     skill_sources = resolve_skill_sources(manifest, home=home, plat=plat)
+    profiles = skill_profiles(manifest, paths["hermes"])
     state = load_sync_state(repo_root)
     complete = True
 
@@ -527,6 +544,9 @@ def run_sync(
         skill_actions, complete = sync_skill_sources(skill_sources, plat=plat, apply=apply)
         lines.extend(skill_actions)
         lines.extend(sync_hermes_external_dirs(paths["hermes"], skill_sources, apply=apply))
+        for profile, config in profiles.items():
+            locked = {k: v for k, v in skill_sources.items() if v.get("locked")}
+            lines.extend(sync_hermes_external_dirs(config, locked, apply=apply, profile=profile))
 
     if not skip_instructions:
         lines.append("")

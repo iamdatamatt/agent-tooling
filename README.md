@@ -100,3 +100,33 @@ that the text has been pasted.
 See [desktop inventory and access defaults](docs/desktop.md) for private YAML
 snapshots, schema options, drift checks, and optional Windows UI inspection.
 The regular sync command never changes approval or sandbox defaults.
+
+### Optional shared GitHub skills
+
+Point `skill_registry` in the ignored `manifest.local.yaml` at an absolute path to a private `skills.yaml`. For example, the registry can contain the following.
+
+```yaml
+design:
+  github: vercel-labs/agent-skills
+  include: [web-design-guidelines]
+```
+
+Use `include: ["*"]` to review every skill under a repository's `skills/` directory. Only use trusted sources. The tool fetches a Git archive without running skill scripts. Skills can still instruct agents to run code or fetch changing online content.
+
+From the activated virtual environment, review new or updated sources individually.
+
+```sh
+python -m tooling skills diff design
+python -m tooling skills update design --revision <reviewed-full-commit-sha> --apply
+python -m tooling skills install --apply
+python -m tooling skills status
+python -m tooling sync
+python -m tooling sync --apply
+python -m tooling doctor
+```
+
+Back up both registry YAML files privately. The sibling `skills.lock.yaml` records commits and SHA-256 digests of relative filenames and bytes. On a new host or after pulling a lock change, start at install. GitHub must still serve the commit. Installation stages a complete source before replacing its local directory and refuses unmanaged or edited content. Back up and move aside conflicts before retrying. When retiring skills, manually retire the affected links and move the previous source directory aside. Keep working repositories under `skill_sources` as usual.
+
+Sync links the verified copies under `~/.agents/skills` and `~/.claude/skills` and adds external directories to an existing Hermes installation. To include named Hermes profiles, add e.g. `hermes_skill_profiles: [research]` in the local manifest. Plugin cache overlap is informational and does not establish activation. Restart clients to reload skills.
+
+Schedule `python -m tooling skills check --report` weekly from this checkout. It checks selected content against upstream HEAD and saves a local report at `~/.local/share/agent-tooling/registry/report.yaml`. Exit codes are 0 for current, 1 for updates and 2 for errors. Doctor flags pending updates and reports older than nine days. Checks never approve revisions or change installed skills.
