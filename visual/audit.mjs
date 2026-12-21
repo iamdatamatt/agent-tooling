@@ -1,0 +1,473 @@
+import { viewer } from './viewer.mjs';
+import { chromium } from 'playwright';
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+import { createRoot, validate } from './plan.mjs';
+import { observe, summarize } from './metrics.mjs';
+import { filmstrip } from './filmstrip.mjs';
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const numbered = (i) => String(i).padStart(5, '0');
+
+// Isolated mode intercepts each network hop, including redirects. This is additional
+// protection for reviewed plans, not a sandbox for untrusted URLs or actions.
+async function guard(page, plan, report, attached) {
+  let session;
+  const origin = new URL(plan.url).origin;
+  const assets = new Set(plan.assetOrigins);
+  let loading = false;
+  let failure;
+  function permitted(method, address, kind, main) {
+    const url = new URL(address);
+    const doc = kind === 'document';
+    const local = url.origin === origin;
+    const asset =
+      assets.has(url.origin) &&
+      ['image', 'font', 'stylesheet', 'media', 'script'].includes(kind);
+    const initial = loading && address === plan.url.split('#')[0];
+    const allowed =
+      ['GET', 'HEAD', 'OPTIONS'].includes(method) &&
+      (doc ? main && initial : local || asset) &&
+      !url.username &&
+      !url.password;
+    if (!allowed) {
+      report.blocked++;
+      if (doc && main) failure = 'navigation';
+    }
+    return allowed;
+  }
+  const intercept = async (route) => {
+    const req = route.request();
+    try {
+      let main = true;
+      if (req.isNavigationRequest()) main = req.frame() === page.mainFrame();
+      if (permitted(req.method(), req.url(), req.resourceType(), main))
+        await route.continue();
+      else await route.abort('blockedbyclient');
+    } catch {
+      failure = 'interception';
+      await route.abort().catch(() => {});
+    }
+  };
+  if (attached) {
+    // Extension connections own the existing target session. Use ordinary
+    // Playwright routing instead of attaching a second debugger to the tab.
+    if (await page.evaluate(() => !!navigator.serviceWorker?.controller))
+      throw new Error('Controlled by service worker');
+    await page.route('**/*', intercept);
+    report.networkGuard = 'page routing (does not intercept redirected hops)';
+  } else {
+    session = await page.context().newCDPSession(page);
+    const mainId = (await session.send('Page.getFrameTree')).frameTree.frame.id;
+    session.on(
+      'Fetch.requestPaused',
+      async ({ requestId, request, resourceType, frameId }) => {
+        try {
+          if (
+            permitted(
+              request.method,
+              request.url,
+              resourceType.toLowerCase(),
+              !frameId || frameId === mainId
+            )
+          )
+            await session.send('Fetch.continueRequest', { requestId });
+          else
+            await session.send('Fetch.failRequest', {
+              requestId,
+              errorReason: 'BlockedByClient',
+            });
+        } catch {
+          failure = 'interception';
+        }
+      }
+    );
+    await session.send('Network.enable');
+    await session.send('Fetch.enable', {
+      patterns: [{ urlPattern: '*', requestStage: 'Request' }],
+    });
+    if (plan.slow)
+      await session.send('Network.emulateNetworkConditions', {
+        offline: false,
+        latency: 150,
+        downloadThroughput: 200000,
+        uploadThroughput: 90000,
+      });
+    report.networkGuard = 'isolated interception';
+  }
+  page.on('popup', () => {
+    failure = 'popup';
+  });
+  page.on('download', (download) => {
+    failure = 'download';
+    void download.cancel().catch(() => {});
+  });
+  page.on('response', (r) => {
+    if (r.status() >= 400) report.httpErrors++;
+  });
+  page.on('requestfailed', () => report.failedRequests++);
+  page.on('pageerror', () => report.pageErrors++);
+  page.on('framenavigated', (f) => {
+    if (f === page.mainFrame() && f.url() !== plan.url)
+      failure = 'target changed';
+  });
+  return {
+    violated: () => !!failure,
+    check() {
+      if (failure || page.url() !== plan.url)
+        throw new Error('Unexpected page');
+    },
+    async load(reload) {
+      loading = true;
+      try {
+        const options = { timeout: 25000, waitUntil: 'domcontentloaded' };
+        const r = reload
+          ? await page.reload(options)
+          : await page.goto(plan.url, options);
+        if (!r || !r.ok()) throw new Error('Page failed');
+        this.check();
+      } finally {
+        loading = false;
+      }
+    },
+    async release() {
+      if (attached) return page.unroute('**/*', intercept).catch(() => {});
+      await session.send('Fetch.disable').catch(() => {});
+      await session.detach().catch(() => {});
+    },
+  };
+}
+
+async function act(page, a) {
+  switch (a.type) {
+    case 'wait':
+      return sleep(a.ms);
+    case 'key':
+      return page.keyboard.press(a.key);
+    case 'scroll': {
+      const steps = Math.max(1, Math.ceil(Math.abs(a.y) / 80));
+      for (let i = 0; i < steps; i++) {
+        await page.mouse.wheel(0, a.y / steps);
+        await sleep(35);
+      }
+      return;
+    }
+    case 'hover':
+      return page.locator(a.selector).hover();
+    case 'click': {
+      const el = page.locator(a.selector);
+      const unsafe = await el.evaluate((node) => {
+        const control = node.closest('button,input,a,[role=button],summary');
+        if (!control || control.closest('form,[contenteditable=true]'))
+          return true;
+        if (control.tagName === 'A')
+          return (
+            control.target === '_blank' ||
+            control.download !== '' ||
+            control.href !== location.href
+          );
+        return control.tagName === 'INPUT';
+      });
+      if (unsafe) throw new Error('Unsafe click target');
+      return el.click();
+    }
+  }
+}
+
+export async function run(raw, out, attached = false, auto = false) {
+  const plan = validate(raw, attached);
+  let automatic;
+  if (auto) {
+    if (!attached || 'reload' in raw)
+      throw new Error('Automatic mode needs a new tab');
+    automatic = (await import('./auto-env.cjs')).default;
+    const allowed = automatic.loadOrigins();
+    if (
+      ![new URL(plan.url).origin, ...plan.assetOrigins].every((origin) =>
+        allowed.includes(origin)
+      )
+    )
+      throw new Error('Origin excluded');
+  }
+  createRoot(out);
+  const startedAt = Date.now();
+  const report = {
+    generator: 'visual-review/v1',
+    version: 1,
+    startedAt: new Date(startedAt).toISOString(),
+    expiresAt: new Date(startedAt + 7 * 86400000).toISOString(),
+    mode: auto
+      ? 'automatic Chrome'
+      : attached
+        ? plan.reload
+          ? 'attached reload'
+          : 'attached existing'
+        : plan.warm
+          ? 'primed'
+          : 'fresh',
+    slow: !!plan.slow,
+    requestedFps: plan.fps,
+    missedSnapshots: 0,
+    failedRequests: 0,
+    blocked: 0,
+    httpErrors: 0,
+    pageErrors: 0,
+    actions: [],
+    frames: [],
+    screenshots: [],
+    complete: false,
+  };
+  const save = () =>
+    fs.writeFileSync(
+      path.join(out, 'report.json'),
+      JSON.stringify(report, null, 2) + '\n'
+    );
+  save();
+  const key = '__visual_' + randomUUID().replaceAll('-', '');
+  let browser,
+    page,
+    scope,
+    init,
+    capturing = false,
+    start,
+    stage = 'browser launch',
+    frameError = false,
+    bytes = 0;
+  const elapsed = () => Date.now() - start;
+  const snapshot = async () => {
+    scope.check();
+    if (
+      attached &&
+      (await page
+        .locator(
+          'input[type=password]:visible,input[autocomplete=one-time-code]:visible'
+        )
+        .count())
+    )
+      throw new Error('Sign-in required');
+    const file = 'screenshots/' + numbered(report.screenshots.length) + '.png';
+    // Playwright can wait for fonts. Keep the cast running and measure this delay.
+    const startMs = elapsed();
+    try {
+      const png = await page.screenshot({ animations: 'allow', timeout: 2000 });
+      scope.check();
+      fs.writeFileSync(path.join(out, file), png);
+      report.screenshots.push({ file, startMs, ms: elapsed() });
+    } catch (error) {
+      if (error.name !== 'TimeoutError') throw error;
+      report.missedSnapshots++;
+      scope.check();
+    }
+  };
+  try {
+    if (attached) {
+      stage = auto
+        ? 'automatic extension connection'
+        : 'manual extension connection';
+      browser = await chromium.connectOverCDP(
+        'extension://chrome/' + encodeURIComponent(plan.profile),
+        {
+          noDefaults: true,
+          timeout: auto ? 30000 : 180000,
+          headers: {
+            ...(auto
+              ? { 'x-playwright-extension-token': automatic.credential() }
+              : {}),
+            'x-playwright-extension-client-name': 'Visual review',
+            'x-playwright-extension-tab-group': 'false',
+          },
+        }
+      );
+      stage = 'selected tab check';
+      const selected = browser.contexts().flatMap((c) => c.pages());
+      if (
+        selected.length !== 1 ||
+        selected[0].url() !== (auto ? 'about:blank' : plan.url)
+      )
+        throw new Error('Select one exact tab');
+      page = selected[0];
+    } else {
+      browser = await chromium.launch();
+      page = await browser.newPage({
+        viewport: { width: plan.width, height: plan.height },
+        hasTouch: plan.mobile,
+        isMobile: plan.mobile,
+        colorScheme: plan.theme,
+        reducedMotion: plan.reducedMotion ? 'reduce' : 'no-preference',
+        serviceWorkers: 'block',
+        acceptDownloads: false,
+      });
+    }
+    report.browser = browser.version();
+    page.setDefaultTimeout(6000);
+    stage = 'request guard';
+    scope = await guard(page, plan, report, attached);
+    stage = 'WebSocket guard';
+    if (!attached)
+      await page.routeWebSocket('**/*', (ws) => {
+        report.blocked++;
+        void ws.close().catch(() => {});
+      });
+    if (plan.warm) {
+      stage = 'cache priming';
+      await scope.load(false);
+      await page.waitForLoadState('load', { timeout: 20000 });
+      await sleep(plan.settleMs);
+    }
+    stage = 'observer';
+    const size = attached
+      ? await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+      : { width: plan.width, height: plan.height };
+    if (
+      size.width < 1 ||
+      size.height < 1 ||
+      size.width * size.height > 16000000
+    )
+      throw new Error('Viewport out of bounds');
+    start = Date.now();
+    const config = { origin: new URL(plan.url).origin, key, started: start };
+    if (auto || !attached || plan.reload)
+      init = await page.addInitScript(observe, config);
+    else await page.evaluate(observe, config);
+    stage = 'screencast';
+    await page.screencast.start({
+      path: path.join(out, 'recording.webm'),
+      size,
+      quality: 90,
+      fps: plan.fps,
+      onFrame({ data, timestamp, viewportWidth, viewportHeight }) {
+        if (frameError || scope.violated()) return;
+        bytes += data.length;
+        if (bytes > 300 * 1024 * 1024 || report.frames.length >= 3000) {
+          frameError = true;
+          return;
+        }
+        const file = 'frames/' + numbered(report.frames.length) + '.jpg';
+        try {
+          fs.writeFileSync(path.join(out, file), data);
+          report.frames.push({
+            file,
+            ms: Math.round(timestamp - start),
+            width: viewportWidth,
+            height: viewportHeight,
+          });
+        } catch {
+          frameError = true;
+        }
+      },
+    });
+    capturing = true;
+    stage = 'load';
+    if (auto || !attached || plan.reload)
+      await scope.load(!auto && (attached || plan.warm));
+    if (
+      attached &&
+      (await page.evaluate(() => !!navigator.serviceWorker?.controller))
+    )
+      throw new Error('Worker');
+
+    await sleep(plan.settleMs);
+    stage = 'initial snapshot';
+    await snapshot();
+    for (const [i, a] of plan.actions.entries()) {
+      stage = 'action ' + (i + 1) + ' (' + a.type + ')';
+      scope.check();
+      if (frameError || elapsed() > 90000) throw new Error('Capture limit');
+      const marker = { kind: 'action', type: a.type, ms: elapsed() };
+      report.actions.push(marker);
+      await act(page, a);
+      marker.endMs = elapsed();
+      await sleep(250);
+      await snapshot();
+    }
+    stage = 'final sampling';
+    await sleep(350);
+    scope.check();
+    report.metrics = await page.evaluate((k) => window[k](true), key);
+    report.summary = summarize(report.metrics.events);
+    report.durationMs = elapsed();
+    stage = 'video finalization';
+    await page.screencast.stop();
+    capturing = false;
+    if (frameError || !fs.statSync(path.join(out, 'recording.webm')).size)
+      throw new Error('Incomplete video');
+    scope.check();
+    await init?.dispose();
+    init = null;
+    scope.check();
+    await scope.release();
+    if (auto) await page.close();
+    await browser.close();
+    browser = null;
+    stage = 'filmstrip';
+    report.filmstrip = filmstrip(out, report.frames, [
+      ...report.metrics.events,
+      ...report.actions,
+    ]);
+    fs.writeFileSync(path.join(out, 'index.html'), viewer(report));
+    report.complete = true;
+  } catch {
+    report.failedStage = stage;
+    throw new Error('Visual review stopped during ' + stage);
+  } finally {
+    if (capturing) await page.screencast.stop().catch(() => {});
+    if (browser) {
+      await init?.dispose().catch(() => {});
+      if (page && page.url() === plan.url)
+        await page.evaluate((k) => window[k]?.(true), key).catch(() => {});
+      if (scope) await scope.release();
+      if (auto && page) await page.close().catch(() => {});
+      await browser.close().catch(() => {});
+    }
+    if (!report.complete) {
+      for (const { file } of [...report.frames, ...report.screenshots])
+        fs.rmSync(path.join(out, file), { force: true });
+      for (const name of ['filmstrip.jpg', 'recording.webm', 'index.html'])
+        fs.rmSync(path.join(out, name), { force: true });
+      report.frames = [];
+      report.screenshots = [];
+    }
+    save();
+  }
+  return report;
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  process.umask(0o077);
+  const [file, flag, out, ...rest] = process.argv.slice(2);
+  try {
+    if (
+      !file ||
+      flag !== '--out' ||
+      !out ||
+      !['', '--chrome', '--chrome --auto'].includes(rest.join(' '))
+    )
+      throw new Error('usage');
+    const plan = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const r = await run(
+      plan,
+      out,
+      rest.includes('--chrome'),
+      rest.includes('--auto')
+    );
+    console.log(
+      'Captured',
+      r.frames.length,
+      'frames and',
+      r.screenshots.length,
+      'screenshots. Inspect report.json for blocked requests and coverage.'
+    );
+  } catch (e) {
+    console.error(
+      e.message?.startsWith('Visual review stopped during ')
+        ? e.message
+        : 'Check plan, dependencies, exclusions and fresh output path outside repositories.'
+    );
+    process.exitCode = 1;
+  }
+}

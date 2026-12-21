@@ -1,0 +1,283 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  readFileSync,
+  statSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { chromium } from 'playwright';
+import { validate, createRoot } from './plan.mjs';
+import { summarize } from './metrics.mjs';
+import { startLab } from './fixtures/demo.mjs';
+import { run } from './audit.mjs';
+
+const origin = 'https://example.org';
+test('rejects unsafe origins, secrets, unsupported actions and ambiguous attachment', () => {
+  for (const url of [
+    'file:///a',
+    'http://example.org',
+    'https://x:y@example.org',
+    'https://example.org/?key=secret',
+    'https://example.org./',
+    'https://example.org/#token=value',
+  ]) {
+    assert.throws(() => validate({ url }, false, []));
+  }
+  for (const overrides of [
+    { assetOrigins: [origin] },
+    { width: 0 },
+    { actions: [{ type: 'fill' }] },
+    { theme: 'invalid' },
+  ]) {
+    assert.throws(() =>
+      validate({ url: 'https://example.net/', ...overrides }, false, [origin])
+    );
+  }
+  assert.throws(() => validate({ url: origin }, true, [origin]));
+  assert.throws(() => validate({ url: origin, width: 1440 }, true, []));
+  assert.throws(() =>
+    validate({ url: origin, profile: '../Default' }, true, [])
+  );
+  assert.equal(
+    validate({ url: origin, profile: 'Profile 2' }, true, []).reload,
+    false
+  );
+  assert.throws(() => createRoot(join(import.meta.dirname, 'artifacts')));
+});
+test('observed layout shift sessions exclude recent input and reset after a gap', () => {
+  const events = [
+    [5, 0.1],
+    [505, 0.2],
+    [600, 0.9, true],
+    [1505, 0.2],
+    [1506, 0.05],
+  ].map(([ms, score, recentInput]) => ({
+    ms,
+    score,
+    recentInput,
+    kind: 'layout-shift',
+  }));
+  assert.ok(Math.abs(summarize(events.reverse()).observedCLS - 0.3) < 1e-6);
+});
+function scratch(t) {
+  const root = mkdtempSync(join(tmpdir(), 'visual-test-'));
+  t.after(() => rmSync(root, { recursive: true }));
+  return join(root, 'out');
+}
+test('captures load, font swap, motion, layout shifts and scroll, then plays the offline viewer', async (t) => {
+  const { url, server } = await startLab();
+  t.after(() => server.close());
+  const out = scratch(t);
+  const r = await run(
+    {
+      url,
+      width: 960,
+      height: 640,
+      actions: [
+        { type: 'hover', selector: 'button' },
+        { type: 'click', selector: 'button' },
+        { type: 'wait', ms: 700 },
+        { type: 'scroll', y: 440 },
+        { type: 'key', key: 'Home' },
+      ],
+    },
+    out
+  );
+  assert.equal(r.complete, true);
+  assert.equal(r.screenshots.length, 6);
+  assert.ok(r.summary.observedCLS > 0);
+  assert.ok(
+    r.metrics.events.some((e) => e.kind === 'layout-shift' && e.moves.length)
+  );
+  for (const kind of [
+    'font-loadingdone',
+    'longtask',
+    'first-contentful-paint',
+    'transitionstart',
+    'transitionend',
+  ]) {
+    assert.ok(
+      r.metrics.events.some((e) => e.kind === kind),
+      kind
+    );
+  }
+  assert.ok(r.frames.length > 4 && r.frames.some((f) => f.sampleChange > 0));
+  assert.ok(r.frames.every((f) => Number.isFinite(f.ms)));
+  assert.ok(statSync(join(out, 'recording.webm')).size > 1000);
+  assert.ok(statSync(join(out, 'filmstrip.jpg')).size > 1000);
+  assert.doesNotMatch(
+    readFileSync(join(out, 'report.json'), 'utf8'),
+    /127\.0\.0\.1|Show details/
+  );
+  assert.throws(() => createRoot(out));
+  const b = await chromium.launch();
+  t.after(() => b.close());
+  const p = await b.newPage();
+  p.setDefaultTimeout(5000);
+  await p.goto(pathToFileURL(join(out, 'index.html')).href);
+  await p.locator('#next').click();
+  assert.equal(await p.locator('#scrub').inputValue(), '1');
+  await p.locator('#events button').last().click();
+  await p.waitForFunction(
+    () => document.querySelector('#picture').naturalWidth > 0
+  );
+  await p.locator('details summary').nth(1).click();
+  const duration = await p.locator('video').evaluate(async (v) => {
+    await v.play();
+    return v.duration;
+  });
+  assert.ok(duration > 1);
+});
+test('primed phone honors dark mode and serves a cached resource', async (t) => {
+  const { url, server } = await startLab();
+  t.after(() => server.close());
+  const r = await run(
+    {
+      url,
+      width: 390,
+      height: 844,
+      mobile: true,
+      warm: true,
+      theme: 'dark',
+      slow: true,
+      reducedMotion: true,
+    },
+    scratch(t)
+  );
+  assert.equal(r.mode, 'primed');
+  assert.deepEqual(r.metrics.viewport, [390, 844]);
+  assert.equal(r.metrics.dark, true);
+  assert.equal(r.metrics.reducedMotion, true);
+  assert.ok(r.metrics.events.some((e) => e.kind === 'resource' && e.cacheHit));
+});
+test('blocks a cross-origin redirect before contact, including redirect from a subresource', async (t) => {
+  let touched = false;
+  const other = createServer((req, res) => {
+    touched = true;
+    res.end();
+  });
+  other.listen(0, '127.0.0.1');
+  await once(other, 'listening');
+  t.after(() => other.close());
+  const server = createServer((req, res) => {
+    if (req.url === '/')
+      return res
+        .writeHead(200, { 'Content-Type': 'text/html' })
+        .end('<img src="/redirect"><p>Test</p>');
+    res
+      .writeHead(302, {
+        Location: 'http://127.0.0.1:' + other.address().port + '/',
+      })
+      .end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port + '/';
+  const r = await run(
+    { url, settleMs: 350, width: 480, height: 320 },
+    scratch(t)
+  );
+  assert.ok(r.blocked >= 1);
+  const out = scratch(t);
+  await assert.rejects(run({ url: url + 'redirect' }, out));
+  assert.equal(touched, false);
+  assert.equal(
+    JSON.parse(readFileSync(join(out, 'report.json'))).complete,
+    false
+  );
+});
+test('denied subframes and broken resources mark coverage gaps without losing the main page', async (t) => {
+  let contacted = false;
+  const server = createServer((req, res) => {
+    if (req.url === '/image') return req.socket.destroy();
+    if (req.url === '/embed') contacted = true;
+    res
+      .writeHead(200, { 'Content-Type': 'text/html' })
+      .end('<h1>Page</h1><img src="/image"><iframe src="/embed"></iframe>');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port + '/';
+  const r = await run(
+    { url, settleMs: 400, width: 480, height: 320 },
+    scratch(t)
+  );
+  assert.equal(contacted, false);
+  assert.ok(r.complete && r.blocked >= 1 && r.failedRequests >= 1);
+  assert.equal(r.metrics.brokenImages, 1);
+});
+test('an unexpected route or unsafe action discards partial recordings', async (t) => {
+  const server = createServer((req, res) =>
+    res
+      .writeHead(200, { 'Content-Type': 'text/html' })
+      .end(
+        '<button onclick="history.pushState(null,0,\'/elsewhere\');history.back()">go</button><form><button>submit</button></form>'
+      )
+  );
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  for (const selector of ['body>button', 'form button']) {
+    const url = 'http://127.0.0.1:' + server.address().port + '/';
+    const out = scratch(t);
+    await assert.rejects(
+      run(
+        {
+          url,
+          settleMs: 250,
+          width: 480,
+          height: 320,
+          actions: [{ type: 'click', selector }],
+        },
+        out
+      ),
+      /action 1/
+    );
+    assert.throws(() => statSync(join(out, 'recording.webm')));
+    assert.equal(
+      JSON.parse(readFileSync(join(out, 'report.json'))).frames.length,
+      0
+    );
+  }
+});
+
+import { prune } from './prune.mjs';
+import { dirname } from 'node:path';
+test('retention cleanup refuses unmarked, unexpired or mixed directories', (t) => {
+  const out = scratch(t);
+  createRoot(out);
+  const root = dirname(out);
+  const data = {
+    startedAt: new Date(0).toISOString(),
+    expiresAt: new Date(7 * 86400000).toISOString(),
+  };
+  const save = () =>
+    writeFileSync(join(out, 'report.json'), JSON.stringify(data));
+  save();
+  assert.equal(prune(root, true), 0);
+  data.generator = 'visual-review/v1';
+  save();
+  assert.equal(prune(root, true, 500), 0);
+  writeFileSync(join(out, 'frames/00000.jpg'), 'test');
+  writeFileSync(join(out, 'unrelated'), 'test');
+  assert.equal(prune(root, true), 0);
+  rmSync(join(out, 'unrelated'));
+  assert.equal(prune(root), 1);
+  assert.equal(prune(root, true), 1);
+  assert.equal(prune(root), 0);
+});
+test('automatic access requires a new tab, explicit mode and locally approved origins', async (t) => {
+  const raw = { url: 'https://example.invalid/' };
+  await assert.rejects(run(raw, scratch(t), false, true));
+  await assert.rejects(run({ ...raw, reload: true }, scratch(t), true, true));
+  await assert.rejects(run(raw, scratch(t), true, true));
+});

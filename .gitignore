@@ -20,3 +20,10 @@ google-accounts/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Visual review dependencies and local evidence
+visual/node_modules/
+visual/artifacts/
+.playwright-mcp/
+visual/blocked-origins.txt
+visual/auto-origins.txt

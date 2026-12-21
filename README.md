@@ -10,15 +10,16 @@ One canonical `manifest.yaml` for shared MCP servers and CLI instructions, synce
 
 ## Layout
 
-- `manifest.yaml` — Canonical shared MCP servers (`google_data`, `google_workspace`, `bing_webmaster`, `openseo`, `maps_code_assist`, `sonos`, `craft`) and CLI presence/auth conventions (`cf`, `gh`, `gcloud`, `rg`). Harness-specific skills and plugins are intentionally excluded.
+- `manifest.yaml` — Canonical shared MCP servers (`playwright`, `playwright-chrome`, `google_data`, `google_workspace`, `bing_webmaster`, `openseo`, `maps_code_assist`, `sonos`, `craft`) and CLI presence/auth conventions (`cf`, `gh`, `gcloud`, `rg`). Harness-specific skills and plugins are intentionally excluded.
 - `manifest.local.yaml.example` — Template for personal/machine-only MCP servers and local `skill_sources` (copy to `manifest.local.yaml`, gitignored).
+- `visual/` — Pinned Playwright dependencies for isolated Chromium, selected Chrome tabs and recorded walkthroughs. See [browser setup and access](docs/browsers.md).
 - `servers/` — Google Analytics, Search Console and Bing are read-only. The Workspace proxy can also send mail and change files or calendars with the appropriate OAuth grants. Writes require an explicit account.
 - `tooling/` — `bootstrap`, `sync`, `doctor`, `auth`, and `hooks` commands.
 - `docs/` — New-machine setup and onboarding guides.
 
 ## Quick start (new machine: macOS, Linux, WSL, or Windows)
 
-Requires Python 3.11+ (uses `tomllib` and `mcp>=2`).
+Requires Python 3.11+ (uses `tomllib` and `mcp>=2`). The browser servers also need Node.js 22+ and npm. For WSL, install Node in Linux and Windows. See [browser setup](docs/browsers.md) to opt out or connect an existing Chrome tab.
 
 ```bash
 git clone <repo-url> ~/code/agent-tooling
@@ -26,6 +27,9 @@ cd ~/code/agent-tooling
 
 # 1. Create .venv, install deps, and seed .env from .env.example
 ./bootstrap.sh        # macOS / Linux / WSL  (use .\bootstrap.ps1 on Windows)
+
+# Install the browser tools and matching Chromium builds
+.venv/bin/python -m tooling.visual install
 
 # 2. Add secrets to .env (gitignored) and authenticate Google OAuth if using google_data
 #    BING_WEBMASTER_API_KEY=...
@@ -46,6 +50,7 @@ On Windows, replace `.venv/bin/python` with `.venv/Scripts/python.exe`.
 
 ## Commands
 
+- `python -m tooling.visual install` — Install locked Node packages, browser builds and recording support. Rerun when the visual lockfile changes. Review [browser permissions](docs/browsers.md) before enabling access to a logged-in profile.
 - `python -m tooling bootstrap [--upgrade]` — Create `.venv`, install `requirements.txt`, create `.env` if missing.
 - `python -m tooling sync [--apply] [--prune] [--skip-instructions]` — Sync `manifest.yaml` (+ `manifest.local.yaml`) to installed harnesses. Dry-run by default; creates timestamped `.bak-*` backups before writing. `--prune` removes only unchanged servers created by sync in that profile. Legacy name-only records cannot establish ownership. Review those entries manually.
 - `python -m tooling doctor [--quiet] [--verbose] [--smoke]` — Check git status/behind-origin (5-min cached fetch), `.venv`, harness config drift, MCP auth presence, required CLI presence (`--verbose`/`--smoke` also run CLI auth probes), and optional stdio `initialize` + `tools/list`. Note: remote OAuth MCPs (`openseo`, `sonos`, `craft`) require a one-time interactive login per harness (`doctor` reports presence, not per-harness OAuth state).
