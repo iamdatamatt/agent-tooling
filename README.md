@@ -73,13 +73,29 @@ respective native paths. Keep this YAML file local and free of credentials.
 
 ```yaml
 shared: "Lead with the answer."
+branch_prefix: "team/"
+pull_request: |
+  Lead PRs with what changed, why and how it was verified. Keep risks and
+  reviewer actions visible. Collapse long logs and agent notes in a
+  <details> block with a descriptive <summary>.
 skydive: "Keep spoken updates short."
 claude-desktop: "Use brief headings."
 agents: "Use repository conventions when reviewing code."
 cli: "Explain non-obvious commands."
 ```
 
-Only `shared` is required. Preview with `python -m tooling sync`. Applying it updates
+Only `shared` is required. Optional `branch_prefix` and `pull_request` apply to
+all rendered guidance. Use slash-terminated prefix segments with letters,
+digits, underscores and internal hyphens. These instructions guide new work.
+They do not rename branches or change existing pull requests.
+
+Use `python -m tooling instructions show shared` for the ChatGPT and Codex
+account fields. In ChatGPT Settings > Git, enter the same prefix and PR
+instructions in their dedicated fields. Check with `desktop doctor --live`.
+Claude Desktop's Code panel may show the prefix without the final slash.
+Use `desktop backup --live` to compare it while Settings is open.
+
+Preview with `python -m tooling sync`. Applying it updates
 managed sections of global Codex, Claude Code and Antigravity guidance (shared + agents + cli)
 and existing Hermes SOUL.md files including local profiles (shared + agents). Existing
 Hermes profile tools are unchanged unless explicitly selected for sync. Reapply on each host after editing the file.

@@ -26,7 +26,7 @@ def main(argv: list[str] | None = None) -> int:
 
     i = sub.add_parser("instructions", parents=[common], help="Render private desktop guidance.")
     i.add_argument("action", choices=["show", "copy"])
-    i.add_argument("target", choices=["skydive", "claude-desktop"])
+    i.add_argument("target", choices=["shared", "skydive", "claude-desktop"])
 
     desktop = sub.add_parser("desktop", parents=[common], help="Check and back up desktop and CLI settings.")
     desktop.add_argument("action", choices=["doctor", "backup", "sync"])

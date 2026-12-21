@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -27,10 +28,12 @@ def preferences(repo: Path) -> dict[str, str]:
         if not isinstance(data, dict) or not data.get("shared"):
             raise ValueError
         for name, value in data.items():
-            if name not in ("shared", "skydive", "claude-desktop", "cli", "agents"):
+            if name not in ("shared", "skydive", "claude-desktop", "cli", "agents", "branch_prefix", "pull_request"):
                 raise ValueError
             if not isinstance(value, str) or not value.strip() or "agent-tooling-sync:" in value:
                 raise ValueError
+        if "branch_prefix" in data and not re.fullmatch(r"(?:[A-Za-z0-9_][A-Za-z0-9_-]*/)+", data["branch_prefix"]):
+            raise ValueError
         return {k: v.strip() for k, v in data.items()}
     except (OSError, ValueError, TypeError, yaml.YAMLError):
         raise ValueError("Check preferences_file in manifest.local.yaml and its private YAML contents.") from None
@@ -40,6 +43,12 @@ def render(prefs: dict[str, str], target: str) -> str:
     if not prefs:
         raise ValueError("Set preferences_file in manifest.local.yaml first.")
     parts = [prefs["shared"]]
+    if prefix := prefs.get("branch_prefix"):
+        parts.append(f"Always start new code branch names with `{prefix}`. Use a short, descriptive kebab-case suffix.")
+    if body := prefs.get("pull_request"):
+        parts.append(body)
+    if target == "shared":
+        return "\n\n".join(parts)
     if target == "cli":
         parts.append(prefs.get("agents", ""))
     parts.append(prefs.get(target, ""))

@@ -53,11 +53,15 @@ They operate on the signed-in desktop even if you select another filesystem
 profile. They never run from startup hooks.
 
 * For `doctor --live`, open ChatGPT with Skydive configured. This compares ChatGPT,
-  Codex Cloud and Skydive instruction fields with the private guidance. A missing
+  Codex Cloud and Skydive instruction fields with the private guidance. When
+  configured, it also compares the Git panel's branch prefix and pull request
+  instructions with `branch_prefix` and `pull_request`. A missing
   field, different text, or changed UI fails the check. Local agent files remain
   the responsibility of regular doctor.
 * For `backup --live`, leave Settings open in ChatGPT, Claude and Antigravity at the
   same time. It reads allowlisted controls and compares Claude's account guidance.
+  With a configured prefix, the Code panel also reports whether the prefix
+  matches, allowing for a hidden trailing slash.
   The report marks absent windows, panels or unreadable values. A switch accepts
   true or false. The choices section lists known dropdown values. Installed
   versions and policies can change the available options. A backup can be partial.

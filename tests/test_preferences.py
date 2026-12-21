@@ -77,3 +77,27 @@ class PreferenceTests(unittest.TestCase):
         codex.write_text("<!-- agent-tooling-sync:start -->")
         self.command("sync", "--apply", status=1)
         self.assertEqual(codex.read_text(), "<!-- agent-tooling-sync:start -->")
+
+    def test_git_guidance_reaches_each_target_once(self):
+        with self.file.open("a") as f:
+            f.write("branch_prefix: team/\npull_request: |\n  Lead with the change.\n  Collapse logs.\n")
+        prefs = preferences(self.repo)
+        for target in ("shared", "cli", "agents", "claude-desktop", "skydive"):
+            text = render(prefs, target)
+            self.assertEqual(text.count("team/"), 1)
+            self.assertEqual(text.count("Lead with the change.\nCollapse logs."), 1)
+            self.assertEqual("agent-only" in text, target in ("cli", "agents"))
+        with redirect_stdout(StringIO()) as output:
+            self.assertEqual(main(["instructions", "show", "shared", "--repo-root", str(self.repo)]), 0)
+        self.assertEqual(output.getvalue().strip(), render(prefs, "shared"))
+        self.command("sync", "--apply")
+        self.command("doctor", "--quiet")
+        self.file.write_text(self.file.read_text().replace("team/", "other/"))
+        self.assertIn("instruction drift", self.command("doctor", "--quiet", status=1))
+
+    def test_invalid_prefix_stops_sync(self):
+        for prefix in ["team", "/team/", "team//", "team/../", "-bad/", "new\nrule/"]:
+            with self.subTest(prefix=prefix):
+                self.file.write_text(yaml.safe_dump(dict(shared="example", branch_prefix=prefix)))
+                self.command("sync", "--apply", status=1)
+                self.assertFalse((self.home / ".codex/AGENTS.md").exists())

@@ -140,11 +140,14 @@ def run_live(repo, name, payload, capture=False):
 def live_check(repo, prefs):
     if not prefs:
         raise ValueError("Missing preferences")
-    return run_live(repo, "check-desktop.ps1", {"shared": prefs["shared"], "spoken": render(prefs, "skydive")}).returncode
+    payload = {"shared": render(prefs, "shared"), "spoken": render(prefs, "skydive"),
+               "branch_prefix": prefs.get("branch_prefix"), "pull_request": prefs.get("pull_request")}
+    return run_live(repo, "check-desktop.ps1", payload).returncode
 
 
 def live_inventory(repo, prefs):
     payload = {"switches": MAPPING["switches"], "choices": MAPPING["choices"],
+               "branch_prefix": prefs.get("branch_prefix"),
                "guidance": render(prefs, "claude-desktop") if prefs else None}
     return json.loads(run_live(repo, "inventory.ps1", payload, capture=True).stdout)
 
