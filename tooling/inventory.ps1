@@ -58,6 +58,16 @@ foreach ($app in 'ChatGPT','claude','Antigravity') {
                 if ($choice.Value -ccontains $selected) {$values[$label] = $selected}
             }
         }
+        if ($app -eq 'claude' -and $title -eq 'Code' -and $config.branch_prefix) {
+            $branch = @($controls | Where-Object {
+                $_.Current.Name -eq 'Branch prefix' -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit'
+            })
+            $values['Branch prefix matches'] = $null
+            if ($branch.Count -eq 1) {
+                $prefix = $branch[0].GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+                $values['Branch prefix matches'] = $prefix -cin @($config.branch_prefix, $config.branch_prefix.TrimEnd('/'))
+            }
+        }
         if ($app -eq 'claude' -and $title -eq 'Your Claude') {
             $edit = @($controls | Where-Object {$_.Current.Name -eq 'Instructions for Claude' -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit'})
             if ($edit.Count -eq 1 -and $config.guidance) {

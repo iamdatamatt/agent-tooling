@@ -52,5 +52,22 @@ foreach ($name in 'ChatGPT','Codex','Skydive') {
     Open-ChatControl 'Cancel'
 }
 Open-ChatControl 'Personalization'
+if ($inputs.branch_prefix -or $inputs.pull_request) {
+    Open-ChatControl 'Git'
+    foreach ($spec in @(
+        @{label='Branch prefix'; expected=$inputs.branch_prefix}
+        @{label='Pull request instructions'; expected=$inputs.pull_request}
+    )) {
+        if (!$spec.expected) {continue}
+        $fields = @($w.FindAll(4,[Windows.Automation.Condition]::TrueCondition) | Where-Object {
+            $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit' -and $_.Current.Name -ceq $spec.label
+        })
+        if ($fields.Count -eq 1 -and $fields[0].GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Replace("`r`n","`n") -ceq $spec.expected) {
+            "$($spec.label) OK"
+        } else {
+            "$($spec.label) DRIFT"; $drift++
+        }
+    }
+}
 if ($fromChat) {Open-ChatControl 'Back to app'}
 if ($drift) {exit 1}
