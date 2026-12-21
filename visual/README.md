@@ -70,3 +70,14 @@ Otherwise the recorder restricts intercepted requests to read methods, same-orig
 The controls reduce accidental access. They cannot enforce read-only behavior on arbitrary sites. Signed-in Chrome routing may miss redirects, service workers, popups or sockets. A sign-in screen may appear before detection. Use only preverified journeys. Stop on identity prompts, unexpected changes or sensitive data. Never rely on these filters alone to isolate prohibited systems. MCP has broader permissions than the recorder.
 
 Keep all files outside repositories and synced storage. Delete unnecessary media after inspection. Reports mark a default seven-day expiry. To preview expired runs under a dedicated private parent use `node visual/prune.mjs "$private_root"`. Add `--apply` to delete recognized expired captures and rerun to verify. This command does not run on a timer. Check interrupted or mixed directories manually. If cleanup cannot be ensured, remove the review's private files immediately. Local deletion does not remove model inputs or transcripts.
+
+On an isolated cold fixture with those safeguards and no external asset origins,
+`fixtureQueryKeys` (for example `["tab"]`) permits one startup change to the
+exact set of unique query keys before the first checkpoint. Origin, path and
+fragment must stay fixed. Document requests still require the original URL.
+Use synthetic values only. The recorder omits query values from its metadata.
+
+For brief transitions, record a short second pass at 60 fps. Check the frames
+around motion events and the intervals over 200 ms in `frameGaps`, including
+startup and the recording tail. A static compositor can also cause a gap.
+Repeat any transition that falls in one before drawing conclusions.

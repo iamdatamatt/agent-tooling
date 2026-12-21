@@ -29,6 +29,7 @@ export function filmstrip(root, frames, events) {
   for (const e of events) {
     if (
       ![
+        'gap',
         'font-loadingdone',
         'layout-shift',
         'transitionstart',

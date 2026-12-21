@@ -21,6 +21,7 @@ async function guard(page, plan, report, attached) {
   let failure;
   let expected = plan.url;
   let verifiedFixture = false;
+  let normalizing = false;
   // Permit only specifically named loopback reads after the document
   // identifies itself as a synthetic fixture. Never enable on shared Chrome.
   if (plan.fixtureReadPaths) {
@@ -129,8 +130,22 @@ async function guard(page, plan, report, attached) {
   page.on('requestfailed', () => report.failedRequests++);
   page.on('pageerror', () => report.pageErrors++);
   page.on('framenavigated', (f) => {
-    if (f === page.mainFrame() && f.url() !== expected)
-      failure = 'target changed';
+    if (f !== page.mainFrame() || f.url() === expected) return;
+    if (normalizing && verifiedFixture && !failure && !attached) {
+      normalizing = false;
+      const target = new URL(f.url());
+      const keys = [...target.searchParams.keys()];
+      target.search = '';
+      if (
+        target.href === plan.url &&
+        keys.length === plan.fixtureQueryKeys.length &&
+        plan.fixtureQueryKeys.every((k) => keys.includes(k))
+      ) {
+        expected = f.url();
+        return;
+      }
+    }
+    failure = 'target changed';
   });
   return {
     violated: () => !!failure,
@@ -142,7 +157,11 @@ async function guard(page, plan, report, attached) {
     check() {
       if (failure || !this.onExpectedPage()) throw new Error('Unexpected page');
     },
+    settled() {
+      normalizing = false;
+    },
     async load(reload) {
+      normalizing = !!plan.fixtureQueryKeys;
       loading = true;
       verifiedFixture = false;
       try {
@@ -405,6 +424,7 @@ export async function run(raw, out, attached = false, auto = false) {
       throw new Error('Worker');
 
     await sleep(plan.settleMs);
+    scope.settled();
     stage = 'initial snapshot';
     await snapshot();
     for (const [i, a] of plan.actions.entries()) {
@@ -437,8 +457,19 @@ export async function run(raw, out, attached = false, auto = false) {
     if (auto) await page.close();
     await browser.close();
     browser = null;
+    // Compositors may skip unchanged frames. Never infer continuous coverage from fps.
+    const times = [0, ...report.frames.map((f) => f.ms), report.durationMs];
+    report.frameGaps = times
+      .slice(1)
+      .flatMap((end, i) =>
+        end - times[i] > 200 ? [{ startMs: times[i], endMs: end }] : []
+      );
     stage = 'filmstrip';
     report.filmstrip = filmstrip(out, report.frames, [
+      ...report.frameGaps.flatMap(({ startMs, endMs }) => [
+        { kind: 'gap', ms: startMs },
+        { kind: 'gap', ms: endMs },
+      ]),
       ...report.metrics.events,
       ...report.actions,
     ]);
