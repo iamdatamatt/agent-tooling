@@ -39,6 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     d = sub.add_parser("doctor", parents=[common], help="Check repo, harness config drift, auth, and servers.")
     d.add_argument("--quiet", action="store_true", help="Print one line only when drift is found.")
     d.add_argument("--verbose", action="store_true")
+    d.add_argument("--live-skills", action="store_true", help="Probe local clients without a model turn.")
     d.add_argument("--smoke", action="store_true", help="Run stdio initialize + tools/list checks.")
 
     a = sub.add_parser("auth", parents=[common], help="Authenticate local data sources.")
@@ -142,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
             quiet=args.quiet,
             verbose=args.verbose,
             smoke=args.smoke,
+            live_skills=args.live_skills,
         )
     if args.cmd == "auth":
         from .auth import run_auth_google

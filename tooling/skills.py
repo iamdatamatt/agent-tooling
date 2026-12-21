@@ -51,10 +51,13 @@ def registry(manifest, updating=False):
     require(specs and pins.keys() <= specs.keys(), "Empty registry or orphaned lock entries")
     seen = set()
     for key, spec in specs.items():
-        require(valid_name(key) and isinstance(spec, dict) and set(spec) == {"github", "include"},
+        require(valid_name(key) and isinstance(spec, dict) and set(spec) - {"directory"} == {"github", "include"},
                 f"Expected github and include for {key}")
         require(re.fullmatch(r"[\w-]+/[\w.-]+", str(spec["github"]), re.ASCII)
                 and spec["github"].split("/")[1] not in (".", ".."), "Invalid GitHub repository")
+        directory = spec.get("directory", "skills")
+        require(isinstance(directory, str) and all(valid_name(n) for n in directory.split("/")),
+                "Invalid skills directory")
         names = spec["include"]
         require(names == ["*"] or (isinstance(names, list) and names and all(map(valid_name, names))),
                 "Use a skill list or ['*']")
@@ -62,6 +65,7 @@ def registry(manifest, updating=False):
             continue
         pin = pins.get(key, {})
         require(isinstance(pin, dict) and pin.get("github") == spec["github"]
+                and pin.get("directory", "skills") == directory
                 and re.fullmatch("[a-f0-9]{40}", str(pin.get("revision", ""))),
                 f"Missing or invalid lock for {key}. Run skills update.")
         hashes = pin.get("hashes")
@@ -99,7 +103,7 @@ def inventory(root):
     return result
 
 
-def fetch(repo, revision, work):
+def fetch(repo, revision, work, directory):
     def git(*args):
         return subprocess.run(["git", "-c", "core.autocrlf=false", *args], cwd=work, check=True, capture_output=True,
                               env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, timeout=90).stdout
@@ -108,18 +112,22 @@ def fetch(repo, revision, work):
     git("fetch", "-q", "--depth=1", "--no-tags", f"https://github.com/{repo}.git", revision or "HEAD")
     commit = git("rev-parse", "FETCH_HEAD^{commit}").decode().strip()
     require(not revision or commit == revision, "Revision mismatch")
-    return commit, git("archive", "--format=tar", commit, "skills")
+    return commit, git("archive", "--format=tar", commit, "--", directory)
 
 
 def stage(spec, revision, work):
-    commit, archive = fetch(spec["github"], revision, work)
+    directory = spec.get("directory", "skills")
+    commit, archive = fetch(spec["github"], revision, work, directory)
     names = spec["include"]
     root = work / "selected"
     root.mkdir()
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
         for entry in tar:
-            parts = entry.name.split("/")
-            if entry.isdir() or len(parts) < 3 or (names != ["*"] and parts[1] not in names):
+            if entry.isdir():
+                continue
+            require(entry.name.startswith(directory + "/"), "Unexpected archive prefix")
+            parts = ["skills", *entry.name[len(directory) + 1:].split("/")]
+            if len(parts) < 3 or (names != ["*"] and parts[1] not in names):
                 continue
             require(entry.isfile() and parts[0] == "skills" and valid_name(parts[1])
                     and all(p not in ("", ".", "..") and not set(p).intersection("\\:")
@@ -133,7 +141,10 @@ def stage(spec, revision, work):
                 dst.chmod(entry.mode & 0o755)
     hashes = inventory(root)
     require(names == ["*"] or set(names) == set(hashes), "Selected skills missing upstream")
-    return root, dict(github=spec["github"], revision=commit, hashes=hashes)
+    pin = dict(github=spec["github"], revision=commit, hashes=hashes)
+    if directory != "skills":
+        pin["directory"] = directory
+    return root, pin
 
 
 def base(home):
@@ -208,7 +219,7 @@ def show_diff(old, new):
 def overlaps(home, plat, pins):
     for key, pin in pins.items():
         for name in pin["hashes"]:
-            for target in default_skill_targets(plat):
+            for target in [*default_skill_targets(plat), ".gemini/config/skills"]:
                 path = home / target / name
                 if os.path.lexists(path) and path.resolve() != (base(home) / key / name).resolve():
                     yield f"other direct copy: {path}"

@@ -68,6 +68,9 @@ def inventory(home, platform):
     for name, path in harness_paths(home, platform).items():
         if path.is_file():
             result["mcp_names"][name] = sorted(_read_harness_servers(name, path)[0])
+    for name, path in settings_files(home, platform).items():
+        if name.startswith("hermes/") and path.is_file():
+            result["mcp_names"][name] = sorted(_read_harness_servers("hermes", path)[0])
     desktop = (home or Path.home()) / ".gemini/config/config.json"
     if desktop.is_file():
         result["antigravity_desktop_preset"] = get_value(read_settings(desktop)[1], "userSettings.permissionPreset")

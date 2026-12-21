@@ -171,9 +171,13 @@ def _edit_toml(raw: str, changes: dict[str, dict[str, Any] | None]) -> str:
 
 def _apply_hermes_cli(
     path: Path, before: dict[str, Any], changes: dict[str, dict[str, Any] | None],
+    profile: str = "",
 ) -> bool:
     exe = shutil.which("hermes")
-    if not exe or path != hermes_config_path(Path.home(), detect_platform()):
+    native = hermes_config_path(Path.home(), detect_platform())
+    if profile:
+        native = native.parent / "profiles" / profile / "config.yaml"
+    if not exe or path != native:
         return False
     # A dotted CLI key cannot represent literal dots or remove obsolete fields.
     # Use the YAML writer for the whole batch when switching transports.
@@ -188,7 +192,8 @@ def _apply_hermes_cli(
             if before.get(name, {}).get(key) == value:
                 continue
             arg = value if isinstance(value, str) else json.dumps(value)
-            subprocess.run([exe, "config", "set", f"mcp_servers.{name}.{key}", arg], check=True)
+            flags = ["-p", profile] if profile else []
+            subprocess.run([exe, *flags, "config", "set", f"mcp_servers.{name}.{key}", arg], check=True)
     return True
 
 
@@ -199,6 +204,7 @@ def sync_mcp_file(
     state: dict[str, Any],
     prune: bool,
     apply: bool,
+    profile: str = "",
 ) -> list[str]:
     hermes = label == "Hermes"
     if hermes and not cfg_path.exists():
@@ -267,7 +273,7 @@ def sync_mcp_file(
         else:
             updated = json.dumps(data, indent=2) + "\n"
         backup_file(cfg_path)
-        if hermes and _apply_hermes_cli(cfg_path, before, changes):
+        if hermes and _apply_hermes_cli(cfg_path, before, changes, profile):
             # Keep the identity of CLI-disabled entries for reactivation.
             for name, entry in changes.items():
                 if entry is None:
@@ -394,8 +400,8 @@ def _unlink_dir_link(path: Path, plat: str) -> None:
         path.unlink()
 
 
-def skill_profiles(manifest, config):
-    profiles = manifest.get("hermes_skill_profiles", [])
+def skill_profiles(manifest, config, key="hermes_skill_profiles"):
+    profiles = manifest.get(key, [])
     if not isinstance(profiles, list) or not all(isinstance(n, str) and re.fullmatch(r"[a-zA-Z0-9_-]+", n)
                                                 for n in profiles):
         raise ValueError("Expected a list of Hermes profile names")
@@ -518,7 +524,10 @@ def run_sync(
     manifest = load_manifest(repo_root)
     mcps = resolve_mcps(manifest, repo_root=repo_root, plat=plat)
     skill_sources = resolve_skill_sources(manifest, home=home, plat=plat)
+    from .parity import plugin_rules, policy
+    parity = policy(manifest)
     profiles = skill_profiles(manifest, paths["hermes"])
+    mcp_profiles = skill_profiles(manifest, paths["hermes"], "hermes_mcp_profiles")
     state = load_sync_state(repo_root)
     complete = True
 
@@ -539,6 +548,10 @@ def run_sync(
     for key, label in (("hermes", "Hermes"), ("claude", "Claude"), ("codex", "Codex"), ("agy", "Agy")):
         lines.extend(sync_mcp_file(label, paths[key], mcps, state, prune=prune, apply=apply))
 
+    for profile, config in mcp_profiles.items():
+        lines.append(f"Hermes profile {profile}")
+        lines.extend(sync_mcp_file("Hermes", config, mcps, state, prune=prune, apply=apply, profile=profile))
+
     if skill_sources:
         lines.append("")
         skill_actions, complete = sync_skill_sources(skill_sources, plat=plat, apply=apply)
@@ -547,6 +560,9 @@ def run_sync(
         for profile, config in profiles.items():
             locked = {k: v for k, v in skill_sources.items() if v.get("locked")}
             lines.extend(sync_hermes_external_dirs(config, locked, apply=apply, profile=profile))
+
+    if complete:
+        lines.extend(plugin_rules(home, paths, parity, skill_sources, apply=apply))
 
     if not skip_instructions:
         lines.append("")
