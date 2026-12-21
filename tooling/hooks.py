@@ -17,24 +17,35 @@ def _shell_path(path: Path) -> str:
 
 
 def _claude_hook_command(repo_root: Path, plat: str) -> str:
+    # Drift is a warning. Claude Code labels any nonzero exit as a failed hook.
     py = venv_python(repo_root, plat)
     if plat == "win":
+        # Ignore main()'s status here because `|| true` depends on the Windows shell.
         return (
             f'"{py}" -I -c "import sys; sys.path.insert(0, sys.argv.pop(1)); '
-            f'from tooling.__main__ import main; raise SystemExit(main())" "{repo_root}" doctor --quiet'
+            f'from tooling.__main__ import main; main()" "{repo_root}" doctor --quiet'
         )
-    return f'PYTHONPATH={_shell_path(repo_root)} {_shell_path(py)} -P -m tooling doctor --quiet'
+    return f'PYTHONPATH={_shell_path(repo_root)} {_shell_path(py)} -P -m tooling doctor --quiet || true'
 
 
-def _legacy_command(repo_root: Path, plat: str) -> str:
+def _legacy_commands(repo_root: Path, plat: str) -> set[str]:
+    """Commands written by earlier versions, so install and uninstall can replace them."""
     py = venv_python(repo_root, plat)
+    original = f'"{py}" -m tooling doctor --quiet'
     if plat == "win":
         root = str(repo_root).replace("\\", "/")
-        return (
+        return {
+            original,
             f'"{py}" -c "import sys; sys.path.insert(0, {root!r}); '
-            f'from tooling.__main__ import main; raise SystemExit(main())" doctor --quiet'
-        )
-    return f'PYTHONPATH="{repo_root}" "{py}" -m tooling doctor --quiet'
+            f'from tooling.__main__ import main; raise SystemExit(main())" doctor --quiet',
+            f'"{py}" -I -c "import sys; sys.path.insert(0, sys.argv.pop(1)); '
+            f'from tooling.__main__ import main; raise SystemExit(main())" "{repo_root}" doctor --quiet',
+        }
+    return {
+        original,
+        f'PYTHONPATH="{repo_root}" "{py}" -m tooling doctor --quiet',
+        f'PYTHONPATH={_shell_path(repo_root)} {_shell_path(py)} -P -m tooling doctor --quiet',
+    }
 
 
 def _without_managed_actions(entries: list[Any], commands: set[str]) -> list[Any]:
@@ -72,7 +83,7 @@ def run_hooks(
     data = json.loads(raw) if raw.strip() else {}
     hooks = data.setdefault("hooks", {})
     session_start = hooks.get("SessionStart", [])
-    filtered = _without_managed_actions(session_start, {hook_cmd, _legacy_command(repo_root, plat)})
+    filtered = _without_managed_actions(session_start, {hook_cmd} | _legacy_commands(repo_root, plat))
     if action == "install":
         filtered.append({"hooks": [{"type": "command", "command": hook_cmd}]})
     if filtered != session_start:
@@ -88,12 +99,15 @@ def run_hooks(
     if git_hooks_dir.is_dir():
         header = "#!/bin/sh\n# agent-tooling drift check\n"
         py = venv_python(repo_root, plat)
-        old_script = header + f'PYTHONPATH="{repo_root}" "{py}" -m tooling doctor --quiet || true\n'
+        old_scripts = [
+            header + f'"{py}" -m tooling doctor --quiet || true\n',
+            header + f'PYTHONPATH="{repo_root}" "{py}" -m tooling doctor --quiet || true\n',
+        ]
         script = header + f'PYTHONPATH={_shell_path(repo_root)} {_shell_path(py)} -P -m tooling doctor --quiet || true\n'
         for name in ("post-merge", "post-checkout"):
             path = git_hooks_dir / name
             if path.is_symlink() or (path.exists() and (
-                not path.is_file() or path.read_bytes() not in (script.encode(), old_script.encode())
+                not path.is_file() or path.read_bytes() not in {text.encode() for text in (script, *old_scripts)}
             )):
                 print(f"[Git Hook] SKIP existing custom {name}")
                 continue
