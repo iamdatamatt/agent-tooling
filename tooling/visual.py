@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 # MCP clients invoke this script by absolute path from arbitrary directories.
@@ -61,6 +63,27 @@ def _without_overrides() -> dict[str, str]:
 def _browser_env(root: Path) -> dict[str, str]:
     keys = set(json.loads((root / "visual/env-keys.json").read_text(encoding="utf-8")))
     return {k: v for k, v in os.environ.items() if k.upper() in keys}
+
+
+def _windows_temp() -> str:
+    # Windows interop drains inherited stdin, which would swallow MCP messages.
+    temp = subprocess.check_output(
+        [_node(True), "-p", "require('os').tmpdir()"], stdin=subprocess.DEVNULL,
+        text=True, timeout=10, env=_without_overrides(),
+    ).rstrip("\r\n")
+    return subprocess.check_output(["wslpath", "-u", temp], text=True).rstrip("\n")
+
+
+@contextmanager
+def _workdir(windows_interop: bool) -> Iterator[Path]:
+    """Private working directory outside checked-out projects and client roots.
+
+    Windows Node can crash loading packages when started from a WSL directory. MCP may
+    also read and write files here, so never substitute a drive or home folder.
+    """
+    parent = _windows_temp() if windows_interop else None
+    with tempfile.TemporaryDirectory(prefix="visual-mcp-", dir=parent) as work:
+        yield Path(work)
 
 
 def _check_node(windows_interop: bool) -> None:
@@ -132,9 +155,8 @@ def _mcp(root: Path, plat: str, mode: str, profile: str, *, auto: bool = False) 
                     "--cdp-timeout", "90000", "--session-name", "Visual review"])
     else:
         cmd.extend(["--browser", "chromium", "--headless", "--isolated", "--block-service-workers"])
-    # Keep generated MCP files outside checked-out projects and client roots.
-    with tempfile.TemporaryDirectory(prefix="visual-mcp-") as work:
-        cmd.extend(["--output-dir", _path(Path(work), windows)])
+    with _workdir(windows) as work:
+        cmd.extend(["--output-dir", _path(work, windows)])
         return subprocess.run(cmd, cwd=work, env=_browser_env(root)).returncode
 
 
@@ -171,7 +193,10 @@ def main(argv: list[str] | None = None) -> int:
             cmd.append("--chrome")
         if args.auto:
             cmd.append("--auto")
-        return subprocess.run(cmd, env=_browser_env(REPO_ROOT)).returncode
+        if not windows:
+            return subprocess.run(cmd, env=_browser_env(REPO_ROOT)).returncode
+        with _workdir(True) as work:
+            return subprocess.run(cmd, cwd=work, env=_browser_env(REPO_ROOT)).returncode
     except RuntimeError as error:
         print(str(error), file=sys.stderr)
     except (OSError, subprocess.SubprocessError, ValueError):

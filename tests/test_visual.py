@@ -30,6 +30,12 @@ class VisualTests(unittest.TestCase):
             file.touch()
         shutil.copyfile(REPO_ROOT / "visual/env-keys.json", self.work / "env-keys.json")
         self.enterContext(patch.object(visual, "REPO_ROOT", self.root))
+        self.win_temp = self.root / "win-temp"
+        self.win_temp.mkdir()
+        self.real_windows_temp = visual._windows_temp
+        self.windows_temp = self.enterContext(
+            patch.object(visual, "_windows_temp", return_value=str(self.win_temp))
+        )
 
     def test_sync_browser_modes_all_clients(self) -> None:
         shutil.copyfile(REPO_ROOT / "manifest.yaml", self.root / "manifest.yaml")
@@ -165,6 +171,30 @@ class VisualTests(unittest.TestCase):
         self.assertIn("install", calls[2])
         self.assertIn("install-browser", calls[3])
         self.assertEqual(calls[-1], ["node.exe", "converted", "install", "ffmpeg"])
+
+    @patch("tooling.visual.detect_platform", return_value="wsl")
+    @patch("tooling.visual.shutil.which", side_effect=lambda exe: exe)
+    @patch("tooling.visual.subprocess.check_output", side_effect=lambda args, **kw: args[-1])
+    @patch("tooling.visual.subprocess.run")
+    def test_windows_node_starts_in_private_windows_directory(self, run, *_args) -> None:
+        run.return_value.returncode = 0
+        for argv in (["--mcp", "chrome"], ["demo.json", "--out", "demo-output", "--chrome"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(visual.main(argv), 0)
+                self.assertEqual(run.call_args.args[0][0], "node.exe")
+                cwd = Path(run.call_args.kwargs["cwd"])
+                self.assertEqual(cwd.parent, self.win_temp)
+                self.assertFalse(cwd.exists())
+        self.windows_temp.reset_mock()
+        self.assertEqual(visual.main(["--mcp", "isolated"]), 0)
+        self.windows_temp.assert_not_called()
+
+    @patch("tooling.visual.shutil.which", side_effect=lambda exe: exe)
+    @patch("tooling.visual.subprocess.check_output", side_effect=["C:\\Temp\r\n", "/mnt/c/Temp\n"])
+    def test_windows_temp_lookup_leaves_mcp_stdin_alone(self, output, _which) -> None:
+        self.assertEqual(self.real_windows_temp(), "/mnt/c/Temp")
+        self.assertEqual(output.call_args_list[0].kwargs["stdin"], subprocess.DEVNULL)
+        self.assertEqual(output.call_args.args[0], ["wslpath", "-u", "C:\\Temp"])
 
     @patch("tooling.visual.shutil.which", return_value=None)
     def test_errors_do_not_print_inputs(self, _which) -> None:
