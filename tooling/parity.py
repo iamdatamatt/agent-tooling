@@ -23,7 +23,7 @@ def policy(manifest):
     data = read(Path(manifest["parity_file"]).expanduser())
     cfg = data.get("parity")
     require(isinstance(cfg, dict), "Invalid parity settings")
-    for key in ("retired_codex", "retired_claude", "prefer_local", "clients", "windows_clients"):
+    for key in ("retired_codex", "retired_claude", "prefer_local", "clients", "windows_clients", "retired_hermes_prefixes"):
         values = cfg.get(key, [])
         require(isinstance(values, list) and all(isinstance(x, str) and x for x in values),
                 f"Expected a list for {key}")
@@ -78,6 +78,8 @@ def plugin_rules(home, paths, cfg, sources, apply=False):
         require(codex.read_text(encoding="utf-8") == raw, "Codex changed during sync")
         backup_file(codex)
         codex.write_text(result, encoding="utf-8")
+    if os.name == "nt" and cfg.get("windows_agy_manifest") is True:
+        changes.extend(agy_manifest(home, sources, apply))
     return changes
 
 
@@ -95,7 +97,30 @@ def issues(home, paths, cfg, sources):
     for plugin in cfg.get("retired_claude", []):
         if enabled.get(plugin):
             problems.append(f"Claude plugin re-enabled: {plugin}")
-    for rule in tomllib.loads(paths["codex"].read_text(encoding="utf-8")).get("skills", {}).get("config", []):
+    for alias in cfg.get("retired_hermes_prefixes", []):
+        require(isinstance(alias, str) and alias.isascii() and alias.replace("-", "").isalnum(),
+                "Invalid retired alias prefix")
+        base = paths["hermes"].parent
+        for skills in [base / "skills", *(base / "profiles").glob("*/skills")]:
+            if not skills.is_dir():
+                continue
+            copies = [p.parent.name for p in skills.glob(f"*/{alias}*/SKILL.md")
+                      if p.parent.name.removeprefix(alias) in managed]
+            if copies:
+                problems.append(f"Hermes {skills.parent.name}: {len(copies)} retired {alias} skill copies")
+    codex = tomllib.loads(paths["codex"].read_text(encoding="utf-8"))
+    for app, directory, active in [
+        ("Codex", paths["codex"].parent, {k for k, v in codex.get("plugins", {}).items() if v.get("enabled")}),
+        ("Claude", claude, {k for k, v in enabled.items() if v}),
+    ]:
+        for folder in (directory / "plugins/cache").glob("*/*/*/skills"):
+            plugin = folder.parents[1].name + "@" + folder.parents[2].name
+            if plugin not in active or (app == "Codex" and plugin in cfg.get("prefer_local", [])):
+                continue
+            common = sorted(p.parent.name for p in folder.glob("*/SKILL.md") if p.parent.name in managed)
+            if common:
+                problems.append(f"{app} enabled plugin {plugin} has cached overlap: {', '.join(common)}")
+    for rule in codex.get("skills", {}).get("config", []):
         if rule.get("enabled") is False and rule.get("name") in managed:
             problems.append(f"Managed skill disabled by name: {rule['name']}")
     for directory in [home / ".agents/skills", paths["codex"].parent / "skills", claude / "skills",
@@ -181,7 +206,8 @@ def discover(client, home):
         output = subprocess.run(["hermes", *flags, "skills", "list", "--enabled-only"], timeout=60,
                                 capture_output=True, check=True, encoding="utf-8", errors="replace",
                                 env={**os.environ, "COLUMNS": "260", "NO_COLOR": "1"}).stdout
-        return [line.split()[1] for line in output.splitlines() if "external" in line and "enabled" in line]
+        return [line.split()[1] for line in output.splitlines() if "enabled" in line and
+                ("external" in line or "local" in line or "builtin" in line)]
     raise ValueError("Unknown client")
 
 
@@ -205,6 +231,42 @@ def check_live(cfg, sources, home):
         print(f"{client}: {len(wanted) - len(missing)}/{len(wanted)} shared skills discovered")
         if missing:
             problems.append(f"{client}: missing {', '.join(missing)}")
+        if client.startswith("hermes"):
+            aliases = [name for name in names for prefix in cfg.get("retired_hermes_prefixes", [])
+                       if name.startswith(prefix) and name.removeprefix(prefix) in wanted]
+            duplicates.extend(aliases)
         if duplicates:
             problems.append(f"{client}: duplicate commands {', '.join(duplicates)}")
     return problems
+
+
+def agy_manifest(home, sources, apply=False):
+    """Point Antigravity directly at verified roots when Windows skips junctions."""
+    path = home / ".gemini/config/skills.json"
+    original = path.read_text(encoding="utf-8-sig") if path.exists() else None
+    data = json.loads(original) if original is not None else {}
+    require(isinstance(data, dict), "Expected an Antigravity skill manifest")
+    entries = data.setdefault("entries", [])
+    require(isinstance(entries, list) and all(isinstance(e, dict) for e in entries),
+            "Invalid Antigravity entries")
+    changes = []
+    for key, source in sources.items():
+        names = sorted(n for n, _ in discover_skills(source))
+        if not names:
+            continue
+        root = source["path"].as_posix()
+        matches = [entry for entry in entries if entry.get("path") == root]
+        require(len(matches) <= 1, f"Duplicate Antigravity source {key}")
+        if not matches:
+            entries.append(dict(path=root, include_only=names))
+        elif matches[0].get("include_only") == names:
+            continue
+        else:
+            require(set(matches[0]) == {"path", "include_only"}, f"Review Antigravity filters for {key}")
+            matches[0]["include_only"] = names
+        changes.append(f"Update Antigravity skill directory {key}")
+    if apply and changes:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        backup_file(path)
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return changes

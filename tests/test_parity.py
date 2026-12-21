@@ -64,3 +64,31 @@ class Parity(unittest.TestCase):
             skills.write(spec, {"demo": dict(github="vendor/repo", directory=directory, include=["*"])})
             with self.assertRaises(ValueError):
                 skills.registry({"skill_registry": str(spec)}, updating=True)
+
+    def test_antigravity_explicit_directories_preserve_other_sources(self):
+        file = self.home / ".gemini/config/skills.json"
+        file.parent.mkdir(parents=True)
+        file.write_text('{"entries": [{"path": "other"}], "exclude": ["old"]}')
+        before = file.read_bytes()
+        self.assertTrue(parity.agy_manifest(self.home, self.sources))
+        self.assertEqual(file.read_bytes(), before)
+        parity.agy_manifest(self.home, self.sources, apply=True)
+        data = json.loads(file.read_text())
+        self.assertEqual(data["exclude"], ["old"])
+        self.assertEqual(data["entries"][0], {"path": "other"})
+        self.assertEqual(data["entries"][1]["include_only"], ["shared"])
+        self.assertFalse(parity.agy_manifest(self.home, self.sources))
+        self.skill(self.source, "new-skill")
+        self.assertTrue(parity.agy_manifest(self.home, self.sources))
+
+    def test_retired_profile_alias(self):
+        self.cfg["retired_hermes_prefixes"] = ["vendor-"]
+        self.skill(self.paths["hermes"].parent / "profiles/research/skills/topic", "vendor-shared")
+        issues = parity.issues(self.home, self.paths, self.cfg, self.sources)
+        self.assertTrue(any("vendor-" in issue for issue in issues))
+
+    def test_enabled_plugin_has_unreviewed_overlap(self):
+        self.skill(self.path.parent / "plugins/cache/market/old/v1/skills", "shared")
+        self.cfg["retired_codex"] = []
+        problems = parity.issues(self.home, self.paths, self.cfg, self.sources)
+        self.assertTrue(any("cached overlap" in issue for issue in problems))

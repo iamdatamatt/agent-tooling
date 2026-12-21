@@ -235,6 +235,13 @@ def run_desktop(args):
             failed = True
     if args.apply and any(changes(args.home, platform)):
         failed = True
+    if getattr(args, "live_skills", False):
+        from .manifest import load_manifest, resolve_skill_sources
+        from .parity import expected
+        names = sorted(expected(resolve_skill_sources(load_manifest(args.repo_root))))
+        if not names:
+            raise ValueError("No managed skills to compare")
+        failed = run_live(args.repo_root, "check-skills.ps1", names).returncode != 0 or failed
     if args.live:
         failed = live_check(args.repo_root, preferences(args.repo_root)) != 0 or failed
     return int(failed)

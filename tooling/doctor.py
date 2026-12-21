@@ -238,6 +238,10 @@ def run_doctor(
         except (OSError, ValueError, TypeError, yaml.YAMLError, RuntimeError):
             issues.append(f"{h_name}: unreadable or invalid configuration")
             continue
+        if verbose and kind == "hermes":
+            for name, server in servers.items():
+                if server.get("auth") == "oauth" and name in mcps and not (h_path.parent / "mcp-tokens" / (name + ".json")).is_file():
+                    infos.append(f"{h_name}: {name} has no profile-local OAuth file. Verify sign-in.")
         matched_keys: set[str] = set()
         for mcp_name, spec in mcps.items():
             matched_name, cur = _find_matching_server(servers, mcp_name, spec, hermes=kind == "hermes")
@@ -321,6 +325,8 @@ def run_doctor(
                 cache_path=cache_file,
                 cache_key=f"skill_fetch:{src_name}",
             )
+            if _s_dirty:
+                issues.append(f"skill_source `{src_name}`: uncommitted changes")
             if _s_note and _s_note != "not a git repo":
                 issues.append(f"skill_source `{src_name}`: {_s_note}")
             if s_behind > 0:

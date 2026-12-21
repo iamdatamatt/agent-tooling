@@ -30,6 +30,7 @@ def main(argv: list[str] | None = None) -> int:
 
     desktop = sub.add_parser("desktop", parents=[common], help="Check and back up desktop and CLI settings.")
     desktop.add_argument("action", choices=["doctor", "backup", "sync"])
+    desktop.add_argument("--live-skills", action="store_true", help="Check open desktop skill panels.")
     desktop.add_argument("--live", action="store_true", help="Check open ChatGPT desktop instruction fields.")
     desktop.add_argument("--compare", type=Path, help="Compare with a previous desktop inventory during backup.")
     desktop.add_argument("--schemas", action="store_true", help="Include options from public CLI schemas.")
@@ -87,6 +88,8 @@ def main(argv: list[str] | None = None) -> int:
         import yaml
         from .desktop import run_desktop
 
+        if args.live_skills and (args.action != "doctor" or args.home is not None):
+            ap.error("Use desktop doctor --live-skills with the native user.")
         if (args.apply and args.action != "sync") or (args.action == "sync" and not args.full_access):
             ap.error("Use desktop sync --full-access [--apply] for permission changes.")
         if (args.live and args.action == "sync") or ((args.schemas or args.compare) and args.action != "backup"):

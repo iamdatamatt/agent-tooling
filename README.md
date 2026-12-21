@@ -82,7 +82,7 @@ cli: "Explain non-obvious commands."
 Only `shared` is required. Preview with `python -m tooling sync`. Applying it updates
 managed sections of global Codex, Claude Code and Antigravity guidance (shared + agents + cli)
 and existing Hermes SOUL.md files including local profiles (shared + agents). Existing
-Hermes profile tools are unchanged. Reapply on each host after editing the file.
+Hermes profile tools are unchanged unless explicitly selected for sync. Reapply on each host after editing the file.
 Each distinct applied version is backed up as plain YAML in
 `~/.config/agent-tooling/backups/`. Restore by copying a snapshot to the private
 file and previewing sync again. Keep these backups and harness files private.
@@ -130,3 +130,25 @@ Back up both registry YAML files privately. The sibling `skills.lock.yaml` recor
 Sync links the verified copies under `~/.agents/skills` and `~/.claude/skills` and adds external directories to an existing Hermes installation. To include named Hermes profiles, add e.g. `hermes_skill_profiles: [research]` in the local manifest. Plugin cache overlap is informational and does not establish activation. Restart clients to reload skills.
 
 Schedule `python -m tooling skills check --report` weekly from this checkout. It checks selected content against upstream HEAD and saves a local report at `~/.local/share/agent-tooling/registry/report.yaml`. Exit codes are 0 for current, 1 for updates and 2 for errors. Doctor flags pending updates and reports older than nine days. Checks never approve revisions or change installed skills.
+
+### Check skill discovery and plugin overlap
+
+A registry source can use `directory: plugins/example/skills` to select a nested skills directory in a trusted upstream repository. The lock pins the directory and revision. Only the selected skill files are installed. Review the publisher's license, tool requirements, command aliases and any plugin-specific dependencies separately.
+
+In the ignored local manifest, use `parity_file` to point to a private YAML file such as the following.
+
+```yaml
+parity:
+  clients: [codex, claude, agy]
+  windows_clients: [hermes, hermes/research]
+  windows_agy_manifest: true
+  retired_claude: []
+  retired_codex: []
+  prefer_local: []
+  retired_hermes_prefixes: []
+```
+
+- Run `python -m tooling doctor --live-skills --smoke --verbose` on each host to compare runtime command names to managed skills, then initialize and list tools on local stdio servers. The clients start without model prompts. Antigravity creates an empty ACP session. Cloud permissions, OAuth grants and project-specific context can still differ. Ordinary doctor runs check configuration, extra copies and disabled or duplicate MCPs without launching agent sessions.
+- On Windows, `windows_agy_manifest` adds selected directories to Antigravity's global skills.json during sync. This works when junctions are skipped. Enable it only for sources whose include lists should be managed. Add `hermes_mcp_profiles: [research]` separately to the local manifest to extend the shared MCP set to an existing trusted profile. Keep profile credentials separate.
+- Use exact plugin IDs (`name@marketplace`) in the retired lists after reviewing their other capabilities. Sync disables retired Codex registrations. Doctor reports enabled retired Claude plugins so you can use the vendor CLI to disable them. For Codex plugins in `prefer_local`, sync adds file-specific disable rules for overlaps with locked skills. The plugin connection stays installed. Review previously disabled paths when retiring a registry source. Use retired Hermes prefixes to detect legacy copies like `vendor-example` alongside `example`.
+- For a desktop check, open ChatGPT Settings > Plugins > Skills and Antigravity Plugins > Installed > Skills & Rules. Run `python -m tooling desktop doctor --live-skills` against these English UI panels. This compares labels and the ChatGPT enabled count. Use `desktop backup --live` separately with the three Settings windows open for allowlisted preferences and Claude guidance. These controls can change with app versions. Regular cloud chats have separate skill stores.
