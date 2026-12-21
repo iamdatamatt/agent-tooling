@@ -19,6 +19,19 @@ async function guard(page, plan, report, attached) {
   const assets = new Set(plan.assetOrigins);
   let loading = false;
   let failure;
+  let expected = plan.url;
+  let verifiedFixture = false;
+  // Permit only specifically named loopback reads after the document
+  // identifies itself as a synthetic fixture. Never enable on shared Chrome.
+  if (plan.fixtureReadPaths) {
+    page.on('response', (r) => {
+      if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) {
+        verifiedFixture =
+          r.ok() && r.headers()['x-audit-fixture'] === 'synthetic';
+        if (!verifiedFixture) failure = 'unverified fixture';
+      }
+    });
+  }
   function permitted(method, address, kind, main) {
     const url = new URL(address);
     const doc = kind === 'document';
@@ -27,8 +40,14 @@ async function guard(page, plan, report, attached) {
       assets.has(url.origin) &&
       ['image', 'font', 'stylesheet', 'media', 'script'].includes(kind);
     const initial = loading && address === plan.url.split('#')[0];
+    const syntheticRead =
+      verifiedFixture &&
+      local &&
+      method === 'POST' &&
+      ['fetch', 'xhr'].includes(kind) &&
+      plan.fixtureReadPaths.includes(url.pathname);
     const allowed =
-      ['GET', 'HEAD', 'OPTIONS'].includes(method) &&
+      (['GET', 'HEAD', 'OPTIONS'].includes(method) || syntheticRead) &&
       (doc ? main && initial : local || asset) &&
       !url.username &&
       !url.password;
@@ -110,23 +129,29 @@ async function guard(page, plan, report, attached) {
   page.on('requestfailed', () => report.failedRequests++);
   page.on('pageerror', () => report.pageErrors++);
   page.on('framenavigated', (f) => {
-    if (f === page.mainFrame() && f.url() !== plan.url)
+    if (f === page.mainFrame() && f.url() !== expected)
       failure = 'target changed';
   });
   return {
     violated: () => !!failure,
+    onExpectedPage: () => page.url() === expected,
+    expect(path) {
+      expected = origin + path;
+      return expected;
+    },
     check() {
-      if (failure || page.url() !== plan.url)
-        throw new Error('Unexpected page');
+      if (failure || !this.onExpectedPage()) throw new Error('Unexpected page');
     },
     async load(reload) {
       loading = true;
+      verifiedFixture = false;
       try {
         const options = { timeout: 25000, waitUntil: 'domcontentloaded' };
         const r = reload
           ? await page.reload(options)
           : await page.goto(plan.url, options);
-        if (!r || !r.ok()) throw new Error('Page failed');
+        if (!r || !r.ok() || (plan.fixtureReadPaths && !verifiedFixture))
+          throw new Error('Page failed');
         this.check();
       } finally {
         loading = false;
@@ -140,7 +165,7 @@ async function guard(page, plan, report, attached) {
   };
 }
 
-async function act(page, a) {
+async function act(page, a, scope) {
   switch (a.type) {
     case 'wait':
       return sleep(a.ms);
@@ -158,20 +183,31 @@ async function act(page, a) {
       return page.locator(a.selector).hover();
     case 'click': {
       const el = page.locator(a.selector);
-      const unsafe = await el.evaluate((node) => {
+      const destination = a.to ? new URL(a.to, page.url()).href : page.url();
+      const unsafe = await el.evaluate((node, destination) => {
         const control = node.closest('button,input,a,[role=button],summary');
         if (!control || control.closest('form,[contenteditable=true]'))
           return true;
         if (control.tagName === 'A')
           return (
-            control.target === '_blank' ||
-            control.download !== '' ||
-            control.href !== location.href
+            (control.target && control.target !== '_self') ||
+            control.hasAttribute('download') ||
+            control.hasAttribute('ping') ||
+            control.href !== destination
           );
         return control.tagName === 'INPUT';
-      });
+      }, destination);
       if (unsafe) throw new Error('Unsafe click target');
-      return el.click();
+      scope.check();
+      if (a.to) scope.expect(a.to);
+      await el.click();
+      if (a.to)
+        await page.waitForURL(destination, {
+          waitUntil: 'commit',
+          timeout: 3000,
+        });
+      scope.check();
+      return;
     }
   }
 }
@@ -377,7 +413,7 @@ export async function run(raw, out, attached = false, auto = false) {
       if (frameError || elapsed() > 90000) throw new Error('Capture limit');
       const marker = { kind: 'action', type: a.type, ms: elapsed() };
       report.actions.push(marker);
-      await act(page, a);
+      await act(page, a, scope);
       marker.endMs = elapsed();
       await sleep(250);
       await snapshot();
@@ -415,7 +451,7 @@ export async function run(raw, out, attached = false, auto = false) {
     if (capturing) await page.screencast.stop().catch(() => {});
     if (browser) {
       await init?.dispose().catch(() => {});
-      if (page && page.url() === plan.url)
+      if (page && scope?.onExpectedPage())
         await page.evaluate((k) => window[k]?.(true), key).catch(() => {});
       if (scope) await scope.release();
       if (auto && page) await page.close().catch(() => {});

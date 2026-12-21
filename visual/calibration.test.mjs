@@ -281,3 +281,84 @@ test('automatic access requires a new tab, explicit mode and locally approved or
   await assert.rejects(run({ ...raw, reload: true }, scratch(t), true, true));
   await assert.rejects(run(raw, scratch(t), true, true));
 });
+
+test('records reviewed SPA transitions, rejects foreign or ambiguous destinations', async (t) => {
+  for (const to of [
+    '//example.org',
+    'https://example.org',
+    '/../a',
+    '/a?b',
+    '/a#x=y',
+    '/a\\b',
+  ]) {
+    assert.throws(() =>
+      validate(
+        { url: origin, actions: [{ type: 'click', selector: 'button', to }] },
+        false,
+        []
+      )
+    );
+  }
+  const server = createServer((req, res) =>
+    res
+      .writeHead(200, { 'Content-Type': 'text/html' })
+      .end(
+        '<a href="/next" onclick="event.preventDefault();history.pushState(null,0,this.href)">More</a><button onclick="location.hash=\'details\'">details</button>'
+      )
+  );
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port + '/';
+  const out = scratch(t);
+  const r = await run(
+    {
+      url,
+      settleMs: 250,
+      width: 480,
+      height: 320,
+      actions: [
+        { type: 'click', selector: 'a', to: '/next' },
+        { type: 'click', selector: 'button', to: '/next#details' },
+      ],
+    },
+    out
+  );
+  assert.equal(r.screenshots.length, 3);
+  assert.doesNotMatch(readFileSync(join(out, 'report.json'), 'utf8'), /\/next/);
+});
+test('POST reads need an explicit path on a marked, isolated loopback fixture', async (t) => {
+  const fixtureReadPaths = ['/report'];
+  assert.throws(() => validate({ url: origin, fixtureReadPaths }, false, []));
+  assert.throws(() =>
+    validate({ url: 'http://127.0.0.1:1234/', fixtureReadPaths }, true, [])
+  );
+  const received = [];
+  const server = createServer((req, res) => {
+    if (req.method === 'POST') {
+      received.push(req.url);
+      return res.end('ok');
+    }
+    res
+      .writeHead(200, {
+        'Content-Type': 'text/html',
+        ...(req.url === '/' ? { 'X-Audit-Fixture': 'synthetic' } : {}),
+      })
+      .end(
+        '<h1>Report</h1><script>for(const url of ["/report?period=day","/other"])fetch(url,{method:"POST"}).catch(()=>{})</script>'
+      );
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port + '/';
+  const plan = { url, settleMs: 250, width: 480, height: 320 };
+  await run(plan, scratch(t));
+  await assert.rejects(
+    run({ ...plan, url: url + 'unmarked', fixtureReadPaths }, scratch(t))
+  );
+  assert.deepEqual(received, []);
+  const r = await run({ ...plan, fixtureReadPaths }, scratch(t));
+  assert.deepEqual(received, ['/report?period=day']);
+  assert.ok(r.blocked > 0);
+});
