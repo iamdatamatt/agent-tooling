@@ -24,6 +24,18 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--prune", action="store_true", help="Remove previously owned servers dropped from manifest.")
     s.add_argument("--skip-instructions", action="store_true")
 
+    i = sub.add_parser("instructions", parents=[common], help="Render private desktop guidance.")
+    i.add_argument("action", choices=["show", "copy"])
+    i.add_argument("target", choices=["skydive", "claude-desktop"])
+
+    desktop = sub.add_parser("desktop", parents=[common], help="Check and back up desktop and CLI settings.")
+    desktop.add_argument("action", choices=["doctor", "backup", "sync"])
+    desktop.add_argument("--live", action="store_true", help="Check open ChatGPT desktop instruction fields.")
+    desktop.add_argument("--compare", type=Path, help="Compare with a previous desktop inventory during backup.")
+    desktop.add_argument("--schemas", action="store_true", help="Include options from public CLI schemas.")
+    desktop.add_argument("--full-access", action="store_true", help="Compare against unrestricted CLI defaults.")
+    desktop.add_argument("--apply", action="store_true", help="Apply requested CLI defaults to this user.")
+
     d = sub.add_parser("doctor", parents=[common], help="Check repo, harness config drift, auth, and servers.")
     d.add_argument("--quiet", action="store_true", help="Print one line only when drift is found.")
     d.add_argument("--verbose", action="store_true")
@@ -51,12 +63,44 @@ def main(argv: list[str] | None = None) -> int:
         args.home = args.home.expanduser().resolve()
     args.platform = getattr(args, "platform", None)
 
+    if args.cmd == "desktop":
+        import subprocess
+        import requests
+        import yaml
+        from .desktop import run_desktop
+
+        if (args.apply and args.action != "sync") or (args.action == "sync" and not args.full_access):
+            ap.error("Use desktop sync --full-access [--apply] for permission changes.")
+        if (args.live and args.action == "sync") or ((args.schemas or args.compare) and args.action != "backup"):
+            ap.error("Use --live with doctor or backup and --schemas or --compare with backup.")
+        if args.action == "backup" and args.full_access:
+            ap.error("Backup records the current settings. Omit --full-access.")
+        try:
+            return run_desktop(args)
+        except (ValueError, TypeError, OSError, yaml.YAMLError, subprocess.SubprocessError, requests.RequestException) as exc:
+            print(f"Desktop {args.action} stopped ({type(exc).__name__}). Check settings and requested integrations.")
+            return 1
     if args.cmd == "bootstrap":
         from .bootstrap import run_bootstrap
 
         return run_bootstrap(repo_root=args.repo_root, plat=args.platform, upgrade=args.upgrade)
+    if args.cmd == "instructions":
+        import subprocess
+        from .manifest import detect_platform
+        from .preferences import copy_text, preferences, render
+
+        try:
+            text = render(preferences(args.repo_root), args.target)
+            if args.action == "show":
+                print(text)
+            else:
+                copy_text(text, args.platform or detect_platform())
+                print(f"Copied guidance for {args.target}.")
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            ap.error(str(exc))
+        return 0
     if args.cmd == "sync":
-        from .sync import ConnectionConflict, run_sync
+        from .sync import run_sync
 
         try:
             return run_sync(
@@ -67,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
                 prune=args.prune,
                 skip_instructions=args.skip_instructions,
             )
-        except ConnectionConflict as exc:
+        except (ValueError, OSError) as exc:
             print(f"Sync stopped. {exc}")
             return 1
     if args.cmd == "doctor":

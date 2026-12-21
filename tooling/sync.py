@@ -23,6 +23,8 @@ import yaml
 
 from .manifest import REPO_ROOT, detect_platform, discover_skills, load_manifest, project_python_command, resolve_mcps, resolve_skill_sources
 
+from .preferences import preferences, render, snapshot
+
 MARKER_START = "<!-- agent-tooling-sync:start -->"
 MARKER_END = "<!-- agent-tooling-sync:end -->"
 STATE_FILE = ".sync-state.json"
@@ -276,11 +278,10 @@ def sync_mcp_file(
 
 
 def build_instructions_block(manifest: dict[str, Any], repo_root: Path = REPO_ROOT, plat: str | None = None) -> str:
-    today = dt.date.today().isoformat()
     clis = (manifest.get("instructions") or {}).get("clis") or []
     lines = [
         MARKER_START,
-        f"## Agent Tooling (Synced {today})",
+        "## Agent Tooling",
         "",
         f"Before starting work, check drift with `{project_python_command(plat or detect_platform())} -m tooling doctor --quiet` from `{repo_root}` and surface any warnings.",
         "",
@@ -306,26 +307,54 @@ def upsert_marked_block(existing: str, block: str) -> str:
     return existing + sep + gap + block
 
 
-def sync_instructions(home: Path, manifest: dict[str, Any], repo_root: Path, apply: bool, plat: str | None = None) -> list[str]:
+InstructionChange = tuple[str, Path, str | None]
+
+
+def instruction_changes(
+    paths: dict[str, Path], manifest: dict[str, Any], repo_root: Path, plat: str,
+    prefs: dict[str, str], home: Path | None,
+) -> list[InstructionChange]:
+    claude_dir = paths["claude"].parent
+    if home is not None or not os.environ.get("CLAUDE_CONFIG_DIR"):
+        claude_dir = claude_dir / ".claude"
     block = build_instructions_block(manifest, repo_root, plat)
-    targets = [
-        ("Codex Instr", home / ".codex" / "AGENTS.md"),
-        ("Claude Instr", home / ".claude" / "CLAUDE.md"),
-        ("Agy Instr", home / ".gemini" / "GEMINI.md"),
-    ]
-    actions: list[str] = []
-    for label, path in targets:
+    if prefs:
+        block = block.replace(MARKER_END, "\n" + render(prefs, "cli") + "\n" + MARKER_END)
+    targets = {
+        paths["codex"].with_name("AGENTS.md"): ("Codex", block),
+        claude_dir / "CLAUDE.md": ("Claude", block),
+        paths["agy"].parent.parent / "GEMINI.md": ("Agy", block),
+    }
+    hermes = paths["hermes"].parent
+    if prefs:
+        for soul in [hermes / "SOUL.md", *sorted((hermes / "profiles").glob("*/SOUL.md"))]:
+            if soul.is_file() and not soul.is_symlink() and soul.resolve().is_relative_to(hermes.resolve()):
+                targets[soul] = ("Hermes", f"{MARKER_START}\n{render(prefs, 'agents')}\n{MARKER_END}\n")
+    changes = []
+    for path, (label, content) in targets.items():
         existing = path.read_text(encoding="utf-8") if path.exists() else ""
-        updated = upsert_marked_block(existing, block)
-        if updated == existing:
-            actions.append(f"[{label}] SKIP   {path} (in sync)")
-        elif apply:
+        if prefs and (path.is_symlink() or path.resolve().is_relative_to(repo_root.resolve())):
+            raise ValueError(f"Refusing private guidance in a linked file or tooling checkout: {path}")
+        if (existing.count(MARKER_START) != existing.count(MARKER_END)
+                or existing.count(MARKER_START) > 1
+                or existing.find(MARKER_START) > existing.find(MARKER_END)):
+            raise ValueError(f"Review ambiguous instruction markers in {path}")
+        updated = upsert_marked_block(existing, content)
+        changes.append((label, path, updated if updated != existing else None))
+    return changes
+
+
+def sync_instructions(changes: list[InstructionChange], apply: bool) -> list[str]:
+    actions = []
+    for label, path, updated in changes:
+        if updated is None:
+            actions.append(f"[{label} Instr] SKIP   {path} (in sync)")
+            continue
+        if apply:
             path.parent.mkdir(parents=True, exist_ok=True)
             backup_file(path)
             path.write_text(updated, encoding="utf-8")
-            actions.append(f"[{label}] WROTE  {path}")
-        else:
-            actions.append(f"[{label}] PLAN   {path}")
+        actions.append(f"[{label} Instr] {'WROTE' if apply else 'PLAN'}  {path}")
     return actions
 
 
@@ -467,6 +496,7 @@ def run_sync(
     skip_instructions: bool = False,
 ) -> int:
     plat = plat or detect_platform()
+    explicit_home = home
     paths = harness_paths(home, plat)
     home = home or Path.home()
     manifest = load_manifest(repo_root)
@@ -474,6 +504,12 @@ def run_sync(
     skill_sources = resolve_skill_sources(manifest, home=home, plat=plat)
     state = load_sync_state(repo_root)
     complete = True
+
+    if not skip_instructions:
+        prefs = preferences(repo_root)
+        changes = instruction_changes(paths, manifest, repo_root, plat, prefs, explicit_home)
+        if prefs and apply:
+            snapshot(home, prefs)
 
     mode = "APPLY" if apply else "DRY-RUN"
     print(f"=== Agent Tooling Sync ({mode}, platform={plat}) ===")
@@ -494,7 +530,10 @@ def run_sync(
 
     if not skip_instructions:
         lines.append("")
-        lines.extend(sync_instructions(home, manifest, repo_root, apply=apply, plat=plat))
+        lines.extend(sync_instructions(changes, apply))
+        if apply:
+            state["instruction_paths"] = sorted(set(state.get("instruction_paths", [])) |
+                                                {_fingerprint(str(path)) for _, path, _ in changes})
 
     for line in lines:
         print(line)
