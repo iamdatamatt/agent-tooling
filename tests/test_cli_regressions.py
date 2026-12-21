@@ -80,6 +80,21 @@ class CliRegressionTests(unittest.TestCase):
         self.assertFalse((hooks / "post-merge").exists())
         self.assertEqual((hooks / "post-checkout").read_bytes(), edited)
 
+    def test_git_hooks_replace_original_scripts(self) -> None:
+        hooks = self.repo / ".git" / "hooks"
+        hooks.mkdir(parents=True)
+        py = venv_python(self.repo, "linux")
+        original = f'#!/bin/sh\n# agent-tooling drift check\n"{py}" -m tooling doctor --quiet || true\n'.encode()
+        path = hooks / "post-merge"
+        for action in ("install", "uninstall"):
+            with self.subTest(action=action), redirect_stdout(StringIO()):
+                path.write_bytes(original)
+                run_hooks(action, repo_root=self.repo, plat="linux", home=self.home, apply=True)
+                if action == "install":
+                    self.assertIn(b" -P -m tooling", path.read_bytes())
+                else:
+                    self.assertFalse(path.exists())
+
     def test_claude_hooks_keep_neighboring_actions_and_matchers(self) -> None:
         settings = self.home / ".claude" / "settings.json"
         settings.parent.mkdir()
@@ -104,6 +119,7 @@ class CliRegressionTests(unittest.TestCase):
             current = _claude_hook_command(self.repo, plat)
             legacy = _legacy_commands(self.repo, plat)
             self.assertNotIn(current, legacy)
+            self.assertIn(f'"{venv_python(self.repo, plat)}" -m tooling doctor --quiet', legacy)
             for command in legacy:
                 for action, expected in (("install", [current]), ("uninstall", [])):
                     with self.subTest(plat=plat, command=command, action=action), redirect_stdout(StringIO()):
