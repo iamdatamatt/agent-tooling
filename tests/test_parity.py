@@ -1,0 +1,94 @@
+import json
+from pathlib import Path
+import tempfile
+import tomllib
+import unittest
+from unittest.mock import patch
+
+from tooling import parity, skills
+from tooling.sync import harness_paths
+
+
+class Parity(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.paths = harness_paths(self.home, "linux")
+        self.path = self.paths["codex"]
+        self.path.parent.mkdir()
+        self.path.write_text('[plugins."old@market"]\nenabled = true\n', encoding="utf-8")
+        self.cfg = dict(retired_codex=["old@market"], retired_claude=["sample@market"],
+                        prefer_local=["app@market"], clients=["codex"])
+        self.source = self.home / "source"
+        self.sources = {"test": dict(path=self.source, locked=True)}
+        self.skill(self.source, "shared")
+
+    def skill(self, root, name):
+        folder = root / name
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text("example", encoding="utf-8")
+
+    def test_target_only_matching_plugin_skill(self):
+        folder = self.path.parent / "plugins/cache/market/app/v1/skills"
+        self.skill(folder, "shared")
+        self.skill(folder, "unique")
+        args = self.home, self.paths, self.cfg, self.sources
+        raw = self.path.read_text()
+        self.assertEqual(len(parity.plugin_rules(*args)), 2)
+        self.assertEqual(self.path.read_text(), raw)
+        parity.plugin_rules(*args, apply=True)
+        self.assertEqual(parity.plugin_rules(*args), [])
+        doc = tomllib.loads(self.path.read_text())
+        self.assertFalse(doc["plugins"]["old@market"]["enabled"])
+        self.assertEqual(doc["skills"]["config"], [{"path": str(folder / "shared/SKILL.md"), "enabled": False}])
+        self.skill(self.path.parent / "plugins/cache/market/app/v2/skills", "shared")
+        self.assertEqual(len(parity.plugin_rules(*args)), 1)
+
+    def test_reactivation_and_shadowing(self):
+        path = self.home / ".claude/settings.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps(dict(enabledPlugins={"sample@market": True})))
+        self.skill(self.home / ".gemini/config/skills", "shared")
+        issues = parity.issues(self.home, self.paths, self.cfg, self.sources)
+        self.assertEqual(len(issues), 3)
+
+    def test_live_flags_missing_duplicate_and_unavailable(self):
+        for response in [[], ["shared", "plugin:shared"], OSError("offline")]:
+            with patch.object(parity, "discover", side_effect=[response]):
+                self.assertEqual(len(parity.check_live(self.cfg, self.sources, self.home)), 1)
+
+    def test_nested_source_validation(self):
+        spec = self.home / "skills.yaml"
+        for directory in ["../skills", "/skills", "plugins/../skills", "plugins/x:bad/skills"]:
+            skills.write(spec, {"demo": dict(github="vendor/repo", directory=directory, include=["*"])})
+            with self.assertRaises(ValueError):
+                skills.registry({"skill_registry": str(spec)}, updating=True)
+
+    def test_antigravity_explicit_directories_preserve_other_sources(self):
+        file = self.home / ".gemini/config/skills.json"
+        file.parent.mkdir(parents=True)
+        file.write_text('{"entries": [{"path": "other"}], "exclude": ["old"]}')
+        before = file.read_bytes()
+        self.assertTrue(parity.agy_manifest(self.home, self.sources))
+        self.assertEqual(file.read_bytes(), before)
+        parity.agy_manifest(self.home, self.sources, apply=True)
+        data = json.loads(file.read_text())
+        self.assertEqual(data["exclude"], ["old"])
+        self.assertEqual(data["entries"][0], {"path": "other"})
+        self.assertEqual(data["entries"][1]["include_only"], ["shared"])
+        self.assertFalse(parity.agy_manifest(self.home, self.sources))
+        self.skill(self.source, "new-skill")
+        self.assertTrue(parity.agy_manifest(self.home, self.sources))
+
+    def test_retired_profile_alias(self):
+        self.cfg["retired_hermes_prefixes"] = ["vendor-"]
+        self.skill(self.paths["hermes"].parent / "profiles/research/skills/topic", "vendor-shared")
+        issues = parity.issues(self.home, self.paths, self.cfg, self.sources)
+        self.assertTrue(any("vendor-" in issue for issue in issues))
+
+    def test_enabled_plugin_has_unreviewed_overlap(self):
+        self.skill(self.path.parent / "plugins/cache/market/old/v1/skills", "shared")
+        self.cfg["retired_codex"] = []
+        problems = parity.issues(self.home, self.paths, self.cfg, self.sources)
+        self.assertTrue(any("cached overlap" in issue for issue in problems))

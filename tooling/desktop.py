@@ -68,6 +68,9 @@ def inventory(home, platform):
     for name, path in harness_paths(home, platform).items():
         if path.is_file():
             result["mcp_names"][name] = sorted(_read_harness_servers(name, path)[0])
+    for name, path in settings_files(home, platform).items():
+        if name.startswith("hermes/") and path.is_file():
+            result["mcp_names"][name] = sorted(_read_harness_servers("hermes", path)[0])
     desktop = (home or Path.home()) / ".gemini/config/config.json"
     if desktop.is_file():
         result["antigravity_desktop_preset"] = get_value(read_settings(desktop)[1], "userSettings.permissionPreset")
@@ -232,6 +235,13 @@ def run_desktop(args):
             failed = True
     if args.apply and any(changes(args.home, platform)):
         failed = True
+    if getattr(args, "live_skills", False):
+        from .manifest import load_manifest, resolve_skill_sources
+        from .parity import expected
+        names = sorted(expected(resolve_skill_sources(load_manifest(args.repo_root))))
+        if not names:
+            raise ValueError("No managed skills to compare")
+        failed = run_live(args.repo_root, "check-skills.ps1", names).returncode != 0 or failed
     if args.live:
         failed = live_check(args.repo_root, preferences(args.repo_root)) != 0 or failed
     return int(failed)

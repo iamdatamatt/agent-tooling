@@ -137,9 +137,14 @@ def _check_cli_entry(item: dict[str, Any], check_auth: bool) -> tuple[str | None
     if not check_auth or not auth_cmd:
         return None, f"cli `{name}`: ok"
 
+    command = [exe, *(str(a) for a in auth_cmd)]
+    if name == "gcloud" and detect_platform() == "wsl" and exe.startswith("/mnt/") and shutil.which("gcloud.cmd"):
+        # A Windows SDK also exposes a Unix launcher, which would use a different credential store.
+        command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                   'Set-Location $HOME; gcloud.cmd auth list "--filter=status:ACTIVE" "--format=value(account)"; exit $LASTEXITCODE']
     try:
         r = subprocess.run(
-            [exe, *(str(a) for a in auth_cmd)],
+            command,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -164,6 +169,7 @@ def run_doctor(
     quiet: bool = False,
     verbose: bool = False,
     smoke: bool = False,
+    live_skills: bool = False,
 ) -> int:
     plat = plat or detect_platform()
     explicit_home = home
@@ -210,27 +216,48 @@ def run_doctor(
 
     # 3. Harness config drift
     hermes_ext_norm = None
-    for h_name, h_path in paths.items():
+    from .sync import skill_profiles
+    checks = dict(paths)
+    try:
+        for name, config in skill_profiles(manifest, paths["hermes"], "hermes_mcp_profiles").items():
+            checks[f"hermes/{name}"] = config
+    except ValueError as exc:
+        issues.append(str(exc))
+    for h_name, h_path in checks.items():
+        kind = h_name.split("/")[0]
         try:
-            servers, external_dirs = _read_harness_servers(h_name, h_path)
+            servers, external_dirs = _read_harness_servers(kind, h_path)
             if h_name == "hermes":
                 hermes_ext_norm = external_dirs
         except FileNotFoundError:
+            if "/" in h_name:
+                issues.append(f"{h_name}: missing profile")
             if h_name != "hermes" and verbose:
                 infos.append(f"{h_name}: config not found ({h_path})")
             continue
         except (OSError, ValueError, TypeError, yaml.YAMLError, RuntimeError):
             issues.append(f"{h_name}: unreadable or invalid configuration")
             continue
+        if verbose and kind == "hermes":
+            for name, server in servers.items():
+                if server.get("auth") == "oauth" and name in mcps and not (h_path.parent / "mcp-tokens" / (name + ".json")).is_file():
+                    infos.append(f"{h_name}: {name} has no profile-local OAuth file. Verify sign-in.")
         matched_keys: set[str] = set()
         for mcp_name, spec in mcps.items():
-            matched_name, cur = _find_matching_server(servers, mcp_name, spec, hermes=h_name == "hermes")
+            matched_name, cur = _find_matching_server(servers, mcp_name, spec, hermes=kind == "hermes")
             if cur is None:
                 issues.append(f"{h_name}: missing {mcp_name}")
-            elif not _mcp_matches(cur, spec, hermes=h_name == "hermes"):
+            elif not _mcp_matches(cur, spec, hermes=kind == "hermes"):
                 issues.append(f"{h_name}: {mcp_name} config drifted")
+            elif cur.get("enabled") is False or cur.get("disabled") is True:
+                issues.append(f"{h_name}: {mcp_name} disabled")
             elif matched_name:
                 matched_keys.add(matched_name)
+                duplicates = [n for n, cfg in servers.items() if n != matched_name
+                              and cfg.get("enabled") is not False and not cfg.get("disabled")
+                              and _mcp_matches(cfg, spec)]
+                if duplicates:
+                    issues.append(f"{h_name}: duplicate {mcp_name} via {', '.join(duplicates)}")
         extras = sorted(set(servers.keys()) - matched_keys - set(mcps.keys()))
         if extras and verbose:
             infos.append(f"{h_name}: unmanaged servers: {', '.join(extras)}")
@@ -272,7 +299,19 @@ def run_doctor(
             infos.append(cli_info)
 
     # 5b. Local/private skill sources (from manifest.local.yaml or manifest.yaml)
-    skill_sources = resolve_skill_sources(manifest, home=home, plat=plat)
+    try:
+        from .skills import report_issue
+        skill_sources = resolve_skill_sources(manifest, home=home, plat=plat)
+        if issue := report_issue(manifest, home):
+            issues.append(issue)
+        for profile, config in skill_profiles(manifest, paths["hermes"]).items():
+            _, dirs = _read_harness_servers("hermes", config)
+            for key, src in skill_sources.items():
+                if src.get("locked") and _norm_dir(src["path"]) not in dirs:
+                    issues.append(f"Hermes/{profile}: missing external_dir for {key}")
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        issues.append(f"Skill registry error: {exc}")
+        skill_sources = {}
     cache_file = repo_root / CACHE_FILE
     for src_name, src in skill_sources.items():
         src_path: Path = src["path"]
@@ -286,6 +325,8 @@ def run_doctor(
                 cache_path=cache_file,
                 cache_key=f"skill_fetch:{src_name}",
             )
+            if _s_dirty:
+                issues.append(f"skill_source `{src_name}`: uncommitted changes")
             if _s_note and _s_note != "not a git repo":
                 issues.append(f"skill_source `{src_name}`: {_s_note}")
             if s_behind > 0:
@@ -303,6 +344,18 @@ def run_doctor(
                 issues.append(f"hermes: missing external_dir for skill_source `{src_name}`")
         if verbose:
             infos.append(f"skill_source `{src_name}`: {len(skills)} skill(s) checked")
+
+    if manifest.get("parity_file") or live_skills:
+        from . import parity
+        try:
+            cfg = parity.policy(manifest)
+            issues.extend(parity.issues(home, paths, cfg, skill_sources))
+            if live_skills:
+                if explicit_home is not None or plat != detect_platform():
+                    raise ValueError("Live discovery requires the native user and platform")
+                issues.extend(parity.check_live(cfg, skill_sources, home))
+        except (ValueError, TypeError, KeyError, OSError, yaml.YAMLError) as exc:
+            issues.append(f"Parity check failed ({type(exc).__name__})")
 
     # 6. Optional live stdio smoke test
     if smoke and py.exists():

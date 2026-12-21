@@ -30,6 +30,7 @@ def main(argv: list[str] | None = None) -> int:
 
     desktop = sub.add_parser("desktop", parents=[common], help="Check and back up desktop and CLI settings.")
     desktop.add_argument("action", choices=["doctor", "backup", "sync"])
+    desktop.add_argument("--live-skills", action="store_true", help="Check open desktop skill panels.")
     desktop.add_argument("--live", action="store_true", help="Check open ChatGPT desktop instruction fields.")
     desktop.add_argument("--compare", type=Path, help="Compare with a previous desktop inventory during backup.")
     desktop.add_argument("--schemas", action="store_true", help="Include options from public CLI schemas.")
@@ -39,6 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     d = sub.add_parser("doctor", parents=[common], help="Check repo, harness config drift, auth, and servers.")
     d.add_argument("--quiet", action="store_true", help="Print one line only when drift is found.")
     d.add_argument("--verbose", action="store_true")
+    d.add_argument("--live-skills", action="store_true", help="Probe local clients without a model turn.")
     d.add_argument("--smoke", action="store_true", help="Run stdio initialize + tools/list checks.")
 
     a = sub.add_parser("auth", parents=[common], help="Authenticate local data sources.")
@@ -52,6 +54,13 @@ def main(argv: list[str] | None = None) -> int:
     h.add_argument("action", choices=["install", "uninstall"])
     h.add_argument("--apply", action="store_true")
 
+    skills = sub.add_parser("skills", parents=[common], help="Manage locked GitHub skills.")
+    skills.add_argument("action", choices=["status", "check", "diff", "update", "install"])
+    skills.add_argument("source", nargs="?")
+    skills.add_argument("--revision")
+    skills.add_argument("--apply", action="store_true")
+    skills.add_argument("--report", action="store_true")
+
     args = ap.parse_args(argv)
 
     # Child parsers must not replace options already parsed on the parent.
@@ -63,12 +72,24 @@ def main(argv: list[str] | None = None) -> int:
         args.home = args.home.expanduser().resolve()
     args.platform = getattr(args, "platform", None)
 
+    if args.cmd == "skills":
+        import subprocess
+        import yaml
+        from .skills import run
+
+        try:
+            return run(args)
+        except (OSError, ValueError, subprocess.SubprocessError, yaml.YAMLError) as exc:
+            print(f"Skills stopped. {exc}")
+            return 2
     if args.cmd == "desktop":
         import subprocess
         import requests
         import yaml
         from .desktop import run_desktop
 
+        if args.live_skills and (args.action != "doctor" or args.home is not None):
+            ap.error("Use desktop doctor --live-skills with the native user.")
         if (args.apply and args.action != "sync") or (args.action == "sync" and not args.full_access):
             ap.error("Use desktop sync --full-access [--apply] for permission changes.")
         if (args.live and args.action == "sync") or ((args.schemas or args.compare) and args.action != "backup"):
@@ -100,6 +121,7 @@ def main(argv: list[str] | None = None) -> int:
             ap.error(str(exc))
         return 0
     if args.cmd == "sync":
+        import yaml
         from .sync import run_sync
 
         try:
@@ -111,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
                 prune=args.prune,
                 skip_instructions=args.skip_instructions,
             )
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, yaml.YAMLError) as exc:
             print(f"Sync stopped. {exc}")
             return 1
     if args.cmd == "doctor":
@@ -124,6 +146,7 @@ def main(argv: list[str] | None = None) -> int:
             quiet=args.quiet,
             verbose=args.verbose,
             smoke=args.smoke,
+            live_skills=args.live_skills,
         )
     if args.cmd == "auth":
         from .auth import run_auth_google
