@@ -61,11 +61,33 @@ mcp_servers:
 - Inspect `report.json`, `filmstrip.jpg`, `screenshots/`, `frames/` and `recording.webm`. The viewer jumps from events to the first available frame at or after each timestamp. Frame cadence varies with changes and load. The filmstrip samples a subset. Check adjacent images for brief flashes. Timestamps are milliseconds from recording setup. Subtract `metrics.navigationMs` for time from navigation. Check actual frame dimensions and gaps. Capture limits include 3,000 frames and 300 MiB of JPEGs.
 - Compare layout shifts and moved rectangles with fonts, paints, interactions and long frames. Observed CLS excludes recent input. The last LCP candidate and slowest observed interaction describe this sample only. Check dropped events, pending or broken images, failed requests, blocked traffic, HTTP errors, incomplete loads and missing browser APIs. Counts can overlap. Completion means the recording finalized. Evaluate visual coverage separately.
 
+## Check live dependencies
+
+Inventory what each view needs before recording it, including late loads after scrolling or opening panels. Review origins, request methods, data sensitivity, costs and side effects. A plan can explicitly include two kinds of HTTPS origin.
+
+- `assetOrigins` allows images, fonts, stylesheets, scripts, media, text tracks and manifests.
+- `dataOrigins` allows read-only fetch and XHR traffic (GET, HEAD and OPTIONS), including map styles, sprites, glyphs and vector tiles loaded as data. Only use an origin when its reads are safe for the reviewed journey. This allows the entire origin. Do not use it with fixture reads.
+
+For example, for a reviewed map using OpenFreeMap, add both lists to the plan.
+
+```json
+{
+  "url": "https://example.org/map",
+  "assetOrigins": ["https://tiles.openfreemap.org"],
+  "dataOrigins": ["https://tiles.openfreemap.org"],
+  "settleMs": 5000
+}
+```
+
+Both lists default to empty. Automatic Chrome requires each origin in the local allowlist too. Never add origins from an untrusted page automatically. Check any additional hosts referenced by a style separately. Keep paid discovery and state changes out of the plan.
+
+Compare `dependencies` in the report or viewer with the expected loads. Rows group requests by browser resource type and source, with fetch and XHR grouped together. `site` is the page origin, `asset-1` and `data-1` refer to positions in the respective plan lists, and `other` is outside the relevant list. No URLs or bodies are stored in that table. Counts overlap. A blocked request can also fail, and a response can be an HTTP error. A missing row means no request of that kind was observed. Check actual content, including labels, pins and backgrounds. Investigate an absent layer or fallback even if requests succeeded. Report blocked or unobserved dependencies separately from defects.
+
 ## Boundaries and cleanup
 
 For verified synthetic fixtures only, an isolated plan may set `"fixtureReadPaths":["/api/report/search"]` to allow an exact same-origin read-only POST path for fetch and XHR. Verify the server and handlers first. This requires an explicit port on 127.0.0.1 and a document response marked `X-Audit-Fixture: synthetic`. Queries are allowed on these resource requests. No credentials, real data or production bindings may be present. The header alone cannot establish isolation.
 
-Otherwise the recorder restricts intercepted requests to read methods, same-origin resources and explicitly reviewed static `assetOrigins`. In automatic mode these additional origins must also appear on the local allowlist. Isolated runs block service workers, intercepted subframe loads, WebSockets and cross-origin navigation including redirected requests. A blocked dependency may change what is rendered.
+Otherwise the recorder restricts intercepted requests to read methods, same-origin resources and explicitly reviewed `assetOrigins` and `dataOrigins`. In automatic mode these additional origins must also appear on the local allowlist. Isolated runs block service workers, intercepted subframe loads, WebSockets and cross-origin navigation including redirected requests. A blocked dependency may change what is rendered.
 
 The controls reduce accidental access. They cannot enforce read-only behavior on arbitrary sites. Signed-in Chrome routing may miss redirects, service workers, popups or sockets. A sign-in screen may appear before detection. Use only preverified journeys. Stop on identity prompts, unexpected changes or sensitive data. Never rely on these filters alone to isolate prohibited systems. MCP has broader permissions than the recorder.
 
