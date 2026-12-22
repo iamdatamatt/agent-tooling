@@ -295,8 +295,43 @@ async function act(page, a, scope) {
   }
 }
 
+// Size and preferences for the recorder's own Chrome tab, set before it loads.
+export async function emulate(page, plan) {
+  if (plan.width)
+    await page.setViewportSize({ width: plan.width, height: plan.height });
+  if ('theme' in plan || 'reducedMotion' in plan)
+    await page.emulateMedia({
+      ...('theme' in plan ? { colorScheme: plan.theme } : {}),
+      ...('reducedMotion' in plan
+        ? { reducedMotion: plan.reducedMotion ? 'reduce' : 'no-preference' }
+        : {}),
+    });
+}
+
+// Evidence must match the plan, so a setting that did not take stops the run.
+export async function verifyEmulation(page, plan) {
+  const seen = await page.evaluate(() => ({
+    width: innerWidth,
+    height: innerHeight,
+    theme: matchMedia('(prefers-color-scheme: dark)').matches
+      ? 'dark'
+      : 'light',
+    reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
+  }));
+  for (const key of Object.keys(seen))
+    if (key in plan && plan[key] !== seen[key])
+      throw new Error('Emulation not applied');
+  return seen;
+}
+
 export async function run(raw, out, attached = false, auto = false) {
   const plan = validate(raw, attached);
+  if (
+    attached &&
+    !auto &&
+    ['width', 'theme', 'reducedMotion'].some((key) => key in raw)
+  )
+    throw new Error('Size and preferences need a new tab');
   let automatic;
   if (auto) {
     if (!attached || 'reload' in raw)
@@ -438,6 +473,10 @@ export async function run(raw, out, attached = false, auto = false) {
       await page.waitForLoadState('load', { timeout: 20000 });
       await sleep(plan.settleMs);
     }
+    if (auto) {
+      stage = 'size and preferences';
+      await emulate(page, plan);
+    }
     stage = 'observer';
     const size = attached
       ? await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
@@ -489,6 +528,10 @@ export async function run(raw, out, attached = false, auto = false) {
       (await page.evaluate(() => !!navigator.serviceWorker?.controller))
     )
       throw new Error('Worker');
+    if (auto) {
+      stage = 'size and preferences';
+      report.view = await verifyEmulation(page, plan);
+    }
 
     await sleep(plan.settleMs);
     scope.settled();

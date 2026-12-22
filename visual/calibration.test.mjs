@@ -16,7 +16,12 @@ import { chromium } from 'playwright';
 import { validate, createRoot } from './plan.mjs';
 import { summarize } from './metrics.mjs';
 import { startLab } from './fixtures/demo.mjs';
-import { run, permitsDependency } from './audit.mjs';
+import {
+  emulate,
+  run,
+  permitsDependency,
+  verifyEmulation,
+} from './audit.mjs';
 
 const origin = 'https://example.org';
 test('rejects unsafe origins, secrets, unsupported actions and ambiguous attachment', () => {
@@ -41,7 +46,24 @@ test('rejects unsafe origins, secrets, unsupported actions and ambiguous attachm
     );
   }
   assert.throws(() => validate({ url: origin }, true, [origin]));
-  assert.throws(() => validate({ url: origin, width: 1440 }, true, []));
+  for (const overrides of [
+    { width: 390 },
+    { width: 100, height: 844 },
+    { theme: 'sepia' },
+    { reducedMotion: 'yes' },
+    { mobile: true },
+    { slow: true },
+  ])
+    assert.throws(() => validate({ url: origin, ...overrides }, true, []));
+  assert.equal('theme' in validate({ url: origin }, true, []), false);
+  assert.equal(
+    validate(
+      { url: origin, width: 390, height: 844, theme: 'light' },
+      true,
+      []
+    ).width,
+    390
+  );
   assert.throws(() =>
     validate({ url: origin, profile: '../Default' }, true, [])
   );
@@ -134,6 +156,36 @@ test('captures load, font swap, motion, layout shifts and scroll, then plays the
     return v.duration;
   });
   assert.ok(duration > 1);
+});
+test('size and preferences apply to an open tab, and a mismatch stops the run', async (t) => {
+  const { url, server } = await startLab();
+  t.after(() => server.close());
+  const b = await chromium.launch();
+  t.after(() => b.close());
+  const p = await b.newPage({ viewport: { width: 1200, height: 800 } });
+  const plan = { width: 390, height: 844, theme: 'dark', reducedMotion: true };
+  await emulate(p, plan);
+  await p.goto(url);
+  assert.deepEqual(await verifyEmulation(p, plan), plan);
+  await emulate(p, {});
+  assert.deepEqual(await verifyEmulation(p, {}), plan);
+  await assert.rejects(verifyEmulation(p, { theme: 'light' }));
+  await assert.rejects(verifyEmulation(p, { width: 1200 }));
+  // The owner's own tab keeps its size and preferences.
+  for (const [key, value] of Object.entries(plan))
+    await assert.rejects(
+      run(
+        {
+          url,
+          [key]: value,
+          ...(key === 'width' ? { height: 844 } : {}),
+          ...(key === 'height' ? { width: 390 } : {}),
+        },
+        scratch(t),
+        true
+      ),
+      /need a new tab/
+    );
 });
 test('primed phone honors dark mode and serves a cached resource', async (t) => {
   const { url, server } = await startLab();

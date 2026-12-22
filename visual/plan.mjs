@@ -47,16 +47,16 @@ export function validate(raw, attached, blocked = blockedOrigins()) {
     'dataOrigins',
     'settleMs',
     'fps',
+    'width',
+    'height',
+    'theme',
+    'reducedMotion',
     ...(attached
       ? ['reload', 'profile']
       : [
-          'width',
-          'height',
           'mobile',
-          'theme',
           'warm',
           'slow',
-          'reducedMotion',
           'fixtureReadPaths',
           'fixtureQueryKeys',
         ]),
@@ -158,18 +158,22 @@ export function validate(raw, attached, blocked = blockedOrigins()) {
     );
   }
   if (attached) {
+    // Unset means the tab keeps its own size and preferences.
+    check('width' in plan === 'height' in plan, 'viewport');
     check(
       typeof plan.profile === 'string' &&
         /^(Default|Profile [0-9]+)$/.test(plan.profile),
       'profile'
     );
-  } else {
+  }
+  if ('width' in plan) {
     integer(plan.width, 280, 3840);
     integer(plan.height, 280, 2160);
-    check(['light', 'dark'].includes(plan.theme), 'theme');
   }
+  if ('theme' in plan)
+    check(['light', 'dark'].includes(plan.theme), 'theme');
   for (const flag of attached
-    ? ['reload']
+    ? ['reload', ...('reducedMotion' in plan ? ['reducedMotion'] : [])]
     : ['warm', 'slow', 'mobile', 'reducedMotion'])
     check(typeof plan[flag] === 'boolean', 'flag');
   integer(plan.fps, 1, 60);
