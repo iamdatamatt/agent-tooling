@@ -6,7 +6,7 @@ import difflib
 import hashlib
 import io
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import re
 import stat
 import subprocess
@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 from filelock import FileLock
 import yaml
 
+from servers.local_env import is_reserved_name
+
 from .manifest import default_skill_targets, detect_platform, load_manifest
 
 
@@ -26,7 +28,7 @@ def require(condition, message):
 
 
 def valid_name(value):
-    return isinstance(value, str) and re.fullmatch("[a-z0-9][a-z0-9_-]*", value) and not PureWindowsPath(value).is_reserved()
+    return isinstance(value, str) and re.fullmatch("[a-z0-9][a-z0-9_-]*", value) and not is_reserved_name(value)
 
 
 def read(path):
@@ -41,7 +43,7 @@ def write(path, data):
     Path(f.name).replace(path)
 
 
-def registry(manifest, updating=False):
+def registry(manifest, updating=False, source=None):
     require(manifest.get("skill_registry"), "Set skill_registry in manifest.local.yaml first.")
     path = Path(manifest["skill_registry"]).expanduser()
     lock = path.with_suffix(".lock.yaml")
@@ -61,13 +63,18 @@ def registry(manifest, updating=False):
         names = spec["include"]
         require(names == ["*"] or (isinstance(names, list) and names and all(map(valid_name, names))),
                 "Use a skill list or ['*']")
+        pin = pins.get(key, {})
+        # A source moved to another repository or directory is reviewed again like a new one.
+        # Other moved sources keep their old lock entry until their own update.
+        moved = isinstance(pin, dict) and (
+            pin.get("github"), pin.get("directory", "skills")) != (spec["github"], directory)
+        if updating and moved and source in (None, key):
+            pins.pop(key, None)
         if updating and key not in pins:
             continue
-        pin = pins.get(key, {})
-        require(isinstance(pin, dict) and pin.get("github") == spec["github"]
-                and pin.get("directory", "skills") == directory
+        require(isinstance(pin, dict) and (updating or not moved)
                 and re.fullmatch("[a-f0-9]{40}", str(pin.get("revision", ""))),
-                f"Missing or invalid lock for {key}. Run skills update.")
+                f"Missing or invalid lock for {key}. Run skills update {key}.")
         hashes = pin.get("hashes")
         require(isinstance(hashes, dict) and hashes and all(valid_name(n) and
                 re.fullmatch("[a-f0-9]{64}", str(h)) for n, h in hashes.items()), f"Invalid hashes for {key}")
@@ -131,7 +138,7 @@ def stage(spec, revision, work):
                 continue
             require(entry.isfile() and parts[0] == "skills" and valid_name(parts[1])
                     and all(p not in ("", ".", "..") and not set(p).intersection("\\:")
-                            and p == p.rstrip(" .") and not PureWindowsPath(p).is_reserved() for p in parts),
+                            and p == p.rstrip(" .") and not is_reserved_name(p) for p in parts),
                     f"Unsafe skill entry {entry.name}")
             dst = root.joinpath(*parts[1:])
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -241,7 +248,7 @@ def run(args):
             and re.fullmatch("[a-f0-9]{40}", args.revision)), "Specify one source and a full commit SHA")
     require(action != "update" or not args.apply or args.revision, "Review first, then specify --revision")
     require(not args.report or (action == "check" and not args.source), "Use skills check --report")
-    specs, pins, lock = registry(manifest, updating=action in ("update", "diff"))
+    specs, pins, lock = registry(manifest, updating=action in ("update", "diff"), source=args.source)
     require(not args.source or args.source in specs, "Unknown source")
     messages = []
     changed = False

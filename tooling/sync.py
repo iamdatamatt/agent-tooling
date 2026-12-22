@@ -28,6 +28,7 @@ from .preferences import preferences, render, snapshot
 MARKER_START = "<!-- agent-tooling-sync:start -->"
 MARKER_END = "<!-- agent-tooling-sync:end -->"
 STATE_FILE = ".sync-state.json"
+KEEP_BACKUPS = 5
 
 
 class ConnectionConflict(ValueError):
@@ -47,7 +48,40 @@ def backup_file(path: Path) -> Path | None:
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f"{path.name}.bak-{ts}-", delete=False) as tmp:
         bak = Path(tmp.name)
     shutil.copy2(path, bak)
+    # Names start with a timestamp. Only consider backups in this function's own format.
+    pattern = re.compile(re.escape(path.name) + r"\.bak-\d{8}-\d{6}(-[a-z0-9_]{8})?")
+    older = sorted(p for p in path.parent.iterdir() if pattern.fullmatch(p.name) and p != bak)
+    for old in older[:-(KEEP_BACKUPS - 1)]:
+        old.unlink(missing_ok=True)
     return bak
+
+
+def read_file(path: Path) -> tuple[bytes | None, str]:
+    """Return a file's exact bytes, for replace_file, and its text."""
+    if not path.exists():
+        return None, ""
+    raw = path.read_bytes()
+    return raw, raw.decode("utf-8").replace("\r\n", "\n")
+
+
+def replace_file(path: Path, original: bytes | None, text: str, newline: str | None = None) -> None:
+    """Back up and replace a file in one step, unless another program changed it since it was read."""
+    target = path.resolve()  # Keep a linked settings file linked.
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if original is None:
+        with target.open("x", encoding="utf-8", newline=newline) as stream:
+            stream.write(text)
+        return
+    backup_file(path)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline=newline, dir=target.parent, delete=False) as tmp:
+        tmp.write(text)
+    try:
+        shutil.copymode(target, tmp.name)
+        if target.read_bytes() != original:
+            raise ValueError(f"{path} changed while it was being updated. Run the command again.")
+        os.replace(tmp.name, target)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def load_sync_state(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
@@ -186,6 +220,7 @@ def _apply_hermes_cli(
             entry is not None and before.get(name, {}).keys() - entry.keys()
         ):
             return False
+    backup_file(path)
     for name, entry in changes.items():
         fields = {"enabled": False} if entry is None else entry
         for key, value in fields.items():
@@ -209,7 +244,7 @@ def sync_mcp_file(
     hermes = label == "Hermes"
     if hermes and not cfg_path.exists():
         return [f"[{label}] SKIP   not installed ({cfg_path})"]
-    raw = cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else ""
+    original, raw = read_file(cfg_path)
     if hermes:
         data = yaml.safe_load(raw) or {}
     elif label == "Codex":
@@ -223,7 +258,8 @@ def sync_mcp_file(
     changes: dict[str, dict[str, Any] | None] = {}
     # Name-only legacy state cannot establish ownership of any particular entry.
     config_id = _fingerprint(_norm_dir(cfg_path))
-    owned = state.setdefault("managed", {}).setdefault(config_id, {})
+    managed = state.setdefault("managed", {})
+    owned = dict(managed.get(config_id, {}))
     for name in sorted(owned):
         if name not in servers or owned[name] != _fingerprint(servers[name]):
             del owned[name]
@@ -265,21 +301,21 @@ def sync_mcp_file(
         servers[name] = changes[name] = entry
 
     if apply and changes:
-        cfg_path.parent.mkdir(parents=True, exist_ok=True)
         if label == "Codex":
             updated = _edit_toml(raw, changes)
         elif hermes:
             updated = yaml.safe_dump(data, sort_keys=False)
         else:
             updated = json.dumps(data, indent=2) + "\n"
-        backup_file(cfg_path)
         if hermes and _apply_hermes_cli(cfg_path, before, changes, profile):
             # Keep the identity of CLI-disabled entries for reactivation.
             for name, entry in changes.items():
                 if entry is None:
                     owned[name] = _fingerprint({**before[name], "enabled": False})
         else:
-            cfg_path.write_text(updated, encoding="utf-8")
+            replace_file(cfg_path, original, updated)
+    # Record ownership only once the file holds these entries.
+    managed[config_id] = owned
     return actions
 
 
@@ -297,9 +333,7 @@ def build_instructions_block(manifest: dict[str, Any], repo_root: Path = REPO_RO
         name = item.get("name", "")
         label = item.get("label", name)
         note = item.get("note", "")
-        avail = shutil.which(name) is not None
-        status = "available" if avail else "not found"
-        lines.append(f"- `{name}` ({label}, {status}): {note}")
+        lines.append(f"- `{name}` ({label}): {note}")
     lines.append(MARKER_END)
     return "\n".join(lines) + "\n"
 
@@ -425,7 +459,8 @@ def sync_hermes_external_dirs(
     if not cfg_path.exists():
         return [f"[{label}] SKIP   external_dirs (not installed)"]
 
-    data = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    original, raw = read_file(cfg_path)
+    data = yaml.safe_load(raw) or {}
     skills_cfg = data.setdefault("skills", {})
     existing = list(skills_cfg.get("external_dirs") or [])
     existing_norm = {_norm_dir(p) for p in existing}
@@ -441,17 +476,17 @@ def sync_hermes_external_dirs(
         existing_norm.add(_norm_dir(path))
 
     if apply and updated != existing:
-        backup_file(cfg_path)
         hermes_exe = shutil.which("hermes")
         native = hermes_config_path(Path.home(), detect_platform())
         if profile:
             native = native.parent / "profiles" / profile / "config.yaml"
         if hermes_exe and cfg_path == native:
             flags = ["-p", profile] if profile else []
+            backup_file(cfg_path)
             subprocess.run([hermes_exe, *flags, "config", "set", "skills.external_dirs", json.dumps(updated)], check=True)
         else:
             skills_cfg["external_dirs"] = updated
-            cfg_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+            replace_file(cfg_path, original, yaml.safe_dump(data, sort_keys=False))
 
     return actions
 
@@ -545,37 +580,38 @@ def run_sync(
     print()
 
     lines: list[str] = []
-    for key, label in (("hermes", "Hermes"), ("claude", "Claude"), ("codex", "Codex"), ("agy", "Agy")):
-        lines.extend(sync_mcp_file(label, paths[key], mcps, state, prune=prune, apply=apply))
+    try:
+        for key, label in (("hermes", "Hermes"), ("claude", "Claude"), ("codex", "Codex"), ("agy", "Agy")):
+            lines.extend(sync_mcp_file(label, paths[key], mcps, state, prune=prune, apply=apply))
 
-    for profile, config in mcp_profiles.items():
-        lines.append(f"Hermes profile {profile}")
-        lines.extend(sync_mcp_file("Hermes", config, mcps, state, prune=prune, apply=apply, profile=profile))
+        for profile, config in mcp_profiles.items():
+            lines.append(f"Hermes profile {profile}")
+            lines.extend(sync_mcp_file("Hermes", config, mcps, state, prune=prune, apply=apply, profile=profile))
 
-    if skill_sources:
-        lines.append("")
-        skill_actions, complete = sync_skill_sources(skill_sources, plat=plat, apply=apply)
-        lines.extend(skill_actions)
-        lines.extend(sync_hermes_external_dirs(paths["hermes"], skill_sources, apply=apply))
-        for profile, config in profiles.items():
-            locked = {k: v for k, v in skill_sources.items() if v.get("locked")}
-            lines.extend(sync_hermes_external_dirs(config, locked, apply=apply, profile=profile))
+        if skill_sources:
+            lines.append("")
+            skill_actions, complete = sync_skill_sources(skill_sources, plat=plat, apply=apply)
+            lines.extend(skill_actions)
+            lines.extend(sync_hermes_external_dirs(paths["hermes"], skill_sources, apply=apply))
+            for profile, config in profiles.items():
+                locked = {k: v for k, v in skill_sources.items() if v.get("locked")}
+                lines.extend(sync_hermes_external_dirs(config, locked, apply=apply, profile=profile))
 
-    if complete:
-        lines.extend(plugin_rules(home, paths, parity, skill_sources, apply=apply))
+        if complete:
+            lines.extend(plugin_rules(home, paths, parity, skill_sources, apply=apply))
 
-    if not skip_instructions:
-        lines.append("")
-        lines.extend(sync_instructions(changes, apply))
-        if apply:
-            state["instruction_paths"] = sorted(set(state.get("instruction_paths", [])) |
-                                                {_fingerprint(str(path)) for _, path, _ in changes})
-
-    for line in lines:
-        print(line)
-
-    if apply:
+        if not skip_instructions:
+            lines.append("")
+            lines.extend(sync_instructions(changes, apply))
+            if apply:
+                state["instruction_paths"] = sorted(set(state.get("instruction_paths", [])) |
+                                                    {_fingerprint(str(path)) for _, path, _ in changes})
         if complete:
             state["last_sync"] = dt.datetime.now(dt.timezone.utc).isoformat()
-        save_sync_state(state, repo_root=repo_root)
+    finally:
+        # A later step can fail after earlier files changed. Report and remember what was done.
+        for line in lines:
+            print(line)
+        if apply:
+            save_sync_state(state, repo_root=repo_root)
     return 0 if complete else 1

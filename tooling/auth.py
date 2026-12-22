@@ -33,9 +33,6 @@ SCOPE_PRESETS: dict[str, list[str]] = {
     "all": GA4_GSC_SCOPES + WORKSPACE_SCOPES,
 }
 
-# Backwards-compatible alias for callers expecting SCOPES.
-SCOPES = GA4_GSC_SCOPES
-
 
 def run_auth_google(account: str = "workspace", client_secrets: str = "", preset: str = "ga4_gsc") -> int:
     try:

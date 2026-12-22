@@ -60,6 +60,10 @@ def load_manifest(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
     return data
 
 
+# "runtime" has no effect but appears in existing local manifests.
+MCP_KEYS = {"transport", "url", "auth", "auth_check", "description", "enabled", "script", "command", "args", "runtime"}
+
+
 def resolve_mcps(
     manifest: dict[str, Any],
     repo_root: Path = REPO_ROOT,
@@ -72,6 +76,10 @@ def resolve_mcps(
     for name, cfg in servers.items():
         if not isinstance(cfg, dict) or not cfg.get("enabled", True):
             continue
+        unknown = sorted(str(key) for key in cfg.keys() - MCP_KEYS)
+        if unknown:
+            raise ValueError(f"Unsupported manifest settings for {name}: {', '.join(unknown)}. "
+                             "Put environment variables and headers in the client config, or secrets in .env.")
         transport = cfg.get("transport") or ("http" if cfg.get("url") else "stdio")
         if transport == "http":
             resolved[name] = {

@@ -5,8 +5,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .desktop import settings_files
 from .manifest import REPO_ROOT, detect_platform, venv_python
-from .sync import backup_file
+from .sync import read_file, replace_file
 
 
 def _shell_path(path: Path) -> str:
@@ -73,13 +74,12 @@ def run_hooks(
     apply: bool = False,
 ) -> int:
     plat = plat or detect_platform()
-    home = home or Path.home()
     mode = "APPLY" if apply else "DRY-RUN"
     print(f"=== Agent Tooling Hooks ({action}, {mode}) ===")
 
-    claude_settings = home / ".claude" / "settings.json"
+    claude_settings = settings_files(home, plat)["claude"]
     hook_cmd = _claude_hook_command(repo_root, plat)
-    raw = claude_settings.read_text(encoding="utf-8") if claude_settings.exists() else ""
+    original, raw = read_file(claude_settings)
     data = json.loads(raw) if raw.strip() else {}
     hooks = data.setdefault("hooks", {})
     session_start = hooks.get("SessionStart", [])
@@ -90,9 +90,7 @@ def run_hooks(
         print(f"[Claude Hook] {mode} {action} SessionStart -> {claude_settings}")
         if apply:
             hooks["SessionStart"] = filtered
-            claude_settings.parent.mkdir(parents=True, exist_ok=True)
-            backup_file(claude_settings)
-            claude_settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            replace_file(claude_settings, original, json.dumps(data, indent=2) + "\n")
 
     # Only manage whole files whose contents match a known generated script.
     git_hooks_dir = repo_root / ".git" / "hooks"

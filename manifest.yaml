@@ -6,7 +6,6 @@ version: 1
 mcp_servers:
   playwright:
     transport: stdio
-    runtime: python
     script: tooling/visual.py
     args: ["--mcp", "isolated"]
     enabled: true
@@ -14,7 +13,6 @@ mcp_servers:
 
   playwright-chrome:
     transport: stdio
-    runtime: python
     script: tooling/visual.py
     args: ["--mcp", "chrome"]
     enabled: true
@@ -22,7 +20,6 @@ mcp_servers:
 
   google_data:
     transport: stdio
-    runtime: python
     script: servers/google_data_mcp.py
     enabled: true
     description: Read-only GA4 and Google Search Console via plain REST (no grpc).
@@ -30,7 +27,6 @@ mcp_servers:
 
   google_workspace:
     transport: stdio
-    runtime: python
     script: servers/google_workspace_mcp.py
     enabled: true
     description: Multi-account Google Workspace proxy over official *mcp.googleapis.com endpoints (fan-out searches, fallback reads, explicit-account writes).
@@ -38,7 +34,6 @@ mcp_servers:
 
   bing_webmaster:
     transport: stdio
-    runtime: python
     script: servers/bing_webmaster_mcp.py
     enabled: true
     description: Read-only Bing Webmaster Tools stats and crawl data.
