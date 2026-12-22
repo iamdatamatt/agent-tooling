@@ -175,8 +175,12 @@ def run_doctor(
     explicit_home = home
     paths = harness_paths(home, plat)
     home = home or Path.home()
-    manifest = load_manifest(repo_root)
-    mcps = resolve_mcps(manifest, repo_root=repo_root, plat=plat)
+    try:
+        manifest = load_manifest(repo_root)
+        mcps = resolve_mcps(manifest, repo_root=repo_root, plat=plat)
+    except ValueError as exc:
+        print(f"Doctor stopped. {exc}")
+        return 1
     env_map = load_env_file(repo_root)
     state = load_sync_state(repo_root)
 

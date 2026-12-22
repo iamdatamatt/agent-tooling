@@ -14,7 +14,7 @@ import tomlkit
 
 from .manifest import detect_platform
 from .preferences import preferences, render
-from .sync import backup_file, harness_paths
+from .sync import harness_paths, replace_file
 
 MAPPING = yaml.safe_load(Path(__file__).with_suffix(".yaml").read_text(encoding="utf-8"))
 
@@ -101,15 +101,7 @@ def write_defaults(path, raw, diff):
             parent = parent.setdefault(part, {})
         parent[parts[-1]] = value
     output = tomlkit.dumps(data) if is_toml else json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-    backup_file(path)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-        tmp.write(output.encode("utf-8"))
-    try:
-        if path.read_bytes() != raw:
-            raise ValueError("Concurrent settings update")
-        os.replace(tmp.name, path)
-    finally:
-        Path(tmp.name).unlink(missing_ok=True)
+    replace_file(path, raw, output, newline="")
 
 
 def live_script(name, repo):

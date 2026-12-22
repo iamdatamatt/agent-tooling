@@ -121,6 +121,7 @@ def main(argv: list[str] | None = None) -> int:
             ap.error(str(exc))
         return 0
     if args.cmd == "sync":
+        import subprocess
         import yaml
         from .sync import run_sync
 
@@ -133,7 +134,11 @@ def main(argv: list[str] | None = None) -> int:
                 prune=args.prune,
                 skip_instructions=args.skip_instructions,
             )
-        except (ValueError, OSError, yaml.YAMLError) as exc:
+        except subprocess.SubprocessError as exc:
+            # The message would repeat the full command, which can hold private connection details.
+            print(f"Sync stopped. A client command failed ({type(exc).__name__}).")
+            return 1
+        except (ValueError, OSError, RuntimeError, yaml.YAMLError) as exc:
             print(f"Sync stopped. {exc}")
             return 1
     if args.cmd == "doctor":

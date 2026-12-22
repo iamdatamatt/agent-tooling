@@ -31,3 +31,13 @@ def token_base_dir(repo_root: Path = REPO_ROOT, home: Path | None = None) -> Pat
         return home / ".config" / "agent-tooling" / "google"
     path = Path(configured).expanduser()
     return path if path.is_absolute() else repo_root / path
+
+
+# PureWindowsPath.is_reserved was removed in Python 3.15 and os.path.isreserved is Windows only.
+_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
+    device + digit for device in ("COM", "LPT") for digit in "123456789\u00b9\u00b2\u00b3"}
+
+
+def is_reserved_name(name: str) -> bool:
+    """True when Windows treats a single file or folder name as a device."""
+    return name.partition(".")[0].partition(":")[0].rstrip(" ").upper() in _RESERVED_NAMES

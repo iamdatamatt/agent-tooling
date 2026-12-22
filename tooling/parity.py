@@ -14,7 +14,7 @@ import tomlkit
 
 from .manifest import discover_skills
 from .skills import read, require
-from .sync import backup_file
+from .sync import read_file, replace_file
 
 
 def policy(manifest):
@@ -44,7 +44,7 @@ def plugin_rules(home, paths, cfg, sources, apply=False):
     if not cfg:
         return []
     codex = paths["codex"]
-    raw = codex.read_text(encoding="utf-8")
+    original, raw = read_file(codex)
     doc = tomlkit.parse(raw)
     changes = []
     for name in cfg.get("retired_codex", []):
@@ -75,9 +75,7 @@ def plugin_rules(home, paths, cfg, sources, apply=False):
     if changes and apply:
         result = tomlkit.dumps(doc)
         tomllib.loads(result)
-        require(codex.read_text(encoding="utf-8") == raw, "Codex changed during sync")
-        backup_file(codex)
-        codex.write_text(result, encoding="utf-8")
+        replace_file(codex, original, result)
     if os.name == "nt" and cfg.get("windows_agy_manifest") is True:
         changes.extend(agy_manifest(home, sources, apply))
     return changes
@@ -108,7 +106,7 @@ def issues(home, paths, cfg, sources):
                       if p.parent.name.removeprefix(alias) in managed]
             if copies:
                 problems.append(f"Hermes {skills.parent.name}: {len(copies)} retired {alias} skill copies")
-    codex = tomllib.loads(paths["codex"].read_text(encoding="utf-8"))
+    codex = tomllib.loads(read_file(paths["codex"])[1])
     for app, directory, active in [
         ("Codex", paths["codex"].parent, {k for k, v in codex.get("plugins", {}).items() if v.get("enabled")}),
         ("Claude", claude, {k for k, v in enabled.items() if v}),
@@ -243,8 +241,8 @@ def check_live(cfg, sources, home):
 def agy_manifest(home, sources, apply=False):
     """Point Antigravity directly at verified roots when Windows skips junctions."""
     path = home / ".gemini/config/skills.json"
-    original = path.read_text(encoding="utf-8-sig") if path.exists() else None
-    data = json.loads(original) if original is not None else {}
+    original, text = read_file(path)
+    data = json.loads(text.removeprefix("\ufeff")) if original is not None else {}
     require(isinstance(data, dict), "Expected an Antigravity skill manifest")
     entries = data.setdefault("entries", [])
     require(isinstance(entries, list) and all(isinstance(e, dict) for e in entries),
@@ -266,7 +264,5 @@ def agy_manifest(home, sources, apply=False):
             matches[0]["include_only"] = names
         changes.append(f"Update Antigravity skill directory {key}")
     if apply and changes:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        backup_file(path)
-        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        replace_file(path, original, json.dumps(data, indent=2) + "\n")
     return changes

@@ -3,22 +3,22 @@ from __future__ import annotations
 
 import os
 import tempfile
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 
 from filelock import FileLock
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 
 if __package__:
-    from .local_env import token_base_dir
+    from .local_env import is_reserved_name, token_base_dir
 else:
-    from local_env import token_base_dir
+    from local_env import is_reserved_name, token_base_dir
 
 
 def validate_account(account: str) -> str:
     if (not account or account != account.strip() or account.endswith(".")
             or account.casefold() in {"all", "auto"} or not account.isprintable()
-            or any(ch in account for ch in '/\\:,*?"<>|') or PureWindowsPath(account).is_reserved()):
+            or any(ch in account for ch in '/\\:,*?"<>|') or is_reserved_name(account)):
         raise ValueError("Use one account name without path separators or reserved names (all, auto).")
     return account
 
