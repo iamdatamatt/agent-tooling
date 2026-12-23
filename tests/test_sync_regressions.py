@@ -123,6 +123,31 @@ class SyncTests(unittest.TestCase):
                 self.apply({"current": {**self.http, "canonical_name": True}})
             self.assertEqual(json.loads(path.read_text())["mcpServers"], old)
 
+    def test_app_managed_exclusion_is_codex_only(self):
+        from tooling.doctor import run_doctor
+        from tooling.manifest import load_manifest
+
+        self.apply({})
+        local = self.root / "manifest.local.yaml"
+        local.write_text("codex_app_managed_mcps: [node_repl]")
+        codex = self.paths["codex"]
+        codex.parent.mkdir(parents=True, exist_ok=True)
+        original = '[mcp_servers.node_repl]\ncommand = "app"\n[mcp_servers.other]\ncommand = "test"\n'
+        codex.write_text(original)
+        claude = self.paths["claude"]
+        claude.parent.mkdir(parents=True, exist_ok=True)
+        claude.write_text(json.dumps({"mcpServers": {"node_repl": {"command": "app"}}}))
+        self.apply({}, prune=True)
+        self.assertEqual(codex.read_text(), original)
+        with redirect_stdout(StringIO()) as out:
+            run_doctor(self.root, "linux", self.home)
+        self.assertIn("codex: app-managed MCPs excluded from sync: node_repl", out.getvalue())
+        self.assertIn("codex: review local MCPs for sharing or retirement: other", out.getvalue())
+        self.assertIn("claude: review local MCPs for sharing or retirement: node_repl", out.getvalue())
+        local.write_text("codex_app_managed_mcps: [node_repl]\nmcp_servers: {node_repl: {}}")
+        with self.assertRaisesRegex(ValueError, "codex_app_managed_mcps"):
+            load_manifest(self.root)
+
     def test_extras_are_advisory_but_canonical_name_drift_is_reported(self):
         from tooling.doctor import run_doctor
 

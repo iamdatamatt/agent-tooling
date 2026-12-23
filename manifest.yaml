@@ -3,7 +3,16 @@
 
 version: 1
 
+# Codex owns node_repl and its runtime. Exclude it only from sharing suggestions.
+codex_app_managed_mcps: [node_repl]
+
 mcp_servers:
+  x-docs:
+    transport: http
+    url: https://docs.x.com/mcp
+    enabled: true
+    description: X developer documentation.
+
   playwright:
     transport: stdio
     script: tooling/visual.py
