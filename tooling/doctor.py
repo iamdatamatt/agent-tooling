@@ -157,6 +157,16 @@ def _check_cli_entry(item: dict[str, Any], check_auth: bool) -> tuple[str | None
 
     if r.returncode != 0:
         return f"cli `{name}` not authenticated", None
+    # cf auth whoami exits successfully even when no user is signed in.
+    if name == "cf" and auth_cmd == ["auth", "whoami"]:
+        try:
+            status = json.loads(r.stdout)
+        except (ValueError, TypeError):
+            status = None
+        if not isinstance(status, dict) or not isinstance(status.get("authenticated"), bool):
+            return "cli `cf` returned an unknown auth status", None
+        if not status["authenticated"]:
+            return "cli `cf` not authenticated", None
     if item.get("auth_expect_output") and not (r.stdout or "").strip():
         return f"cli `{name}` has no active account", None
     return None, f"cli `{name}`: authenticated"
@@ -221,7 +231,8 @@ def run_doctor(
     # 3. Harness config drift
     hermes_ext_norm = None
     from .sync import skill_profiles
-    checks = dict(paths)
+    disabled = manifest.get("disabled_clients", [])
+    checks = {k: v for k, v in paths.items() if k not in disabled}
     try:
         for name, config in skill_profiles(manifest, paths["hermes"], "hermes_mcp_profiles").items():
             checks[f"hermes/{name}"] = config
@@ -278,7 +289,7 @@ def run_doctor(
     if manifest.get("check_full_access") is True:
         from .desktop import changes
         try:
-            for name, _, _, diff in changes(explicit_home, plat):
+            for name, _, _, diff in changes(explicit_home, plat, disabled):
                 issues.append(f"{name}: access default differs ({', '.join(diff)})")
         except (OSError, ValueError, TypeError, yaml.YAMLError):
             issues.append("cannot check access defaults")

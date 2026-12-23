@@ -366,12 +366,15 @@ def instruction_changes(
         paths["agy"].parent.parent / "GEMINI.md": ("Agy", block),
     }
     hermes = paths["hermes"].parent
-    if prefs:
+    disabled = manifest.get("disabled_clients", [])
+    if prefs and "hermes" not in disabled:
         for soul in [hermes / "SOUL.md", *sorted((hermes / "profiles").glob("*/SOUL.md"))]:
             if soul.is_file() and not soul.is_symlink() and soul.resolve().is_relative_to(hermes.resolve()):
                 targets[soul] = ("Hermes", f"{MARKER_START}\n{render(prefs, 'agents')}\n{MARKER_END}\n")
     changes = []
     for path, (label, content) in targets.items():
+        if label.lower() in disabled:
+            continue
         existing = path.read_text(encoding="utf-8") if path.exists() else ""
         if prefs and (path.is_symlink() or path.resolve().is_relative_to(repo_root.resolve())):
             raise ValueError(f"Refusing private guidance in a linked file or tooling checkout: {path}")
@@ -435,6 +438,8 @@ def _unlink_dir_link(path: Path, plat: str) -> None:
 
 
 def skill_profiles(manifest, config, key="hermes_skill_profiles"):
+    if "hermes" in manifest.get("disabled_clients", []):
+        return {}
     profiles = manifest.get(key, [])
     if not isinstance(profiles, list) or not all(isinstance(n, str) and re.fullmatch(r"[a-zA-Z0-9_-]+", n)
                                                 for n in profiles):
@@ -582,6 +587,8 @@ def run_sync(
     lines: list[str] = []
     try:
         for key, label in (("hermes", "Hermes"), ("claude", "Claude"), ("codex", "Codex"), ("agy", "Agy")):
+            if key in manifest.get("disabled_clients", []):
+                continue
             lines.extend(sync_mcp_file(label, paths[key], mcps, state, prune=prune, apply=apply))
 
         for profile, config in mcp_profiles.items():

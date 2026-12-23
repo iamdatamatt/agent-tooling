@@ -111,6 +111,17 @@ Copy replaces the clipboard. The desktop commands only include shared text and
 the selected override. They do not read app settings, change memory, or verify
 that the text has been pasted.
 
+### Optional clients
+
+To manage just Codex and Claude Code, add `disabled_clients: [agy, hermes]`
+to `manifest.local.yaml`. You can omit either name to keep managing that client.
+The default still includes all four. Preview with `python -m tooling sync`.
+
+This skips the selected clients during sync, access changes and drift checks.
+Existing files stay in place. Desktop backups still inventory all installed
+clients. Shared directories such as `~/.agents/skills` remain shared, so other
+apps that scan them can still discover skills.
+
 ### Desktop and CLI settings
 
 See [desktop inventory and access defaults](docs/desktop.md) for private YAML

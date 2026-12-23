@@ -30,6 +30,41 @@ class DesktopTests(unittest.TestCase):
     def cli(self, *args):
         return main(["--home", str(self.home), "--repo-root", str(self.root), "desktop", *args])
 
+    def test_opt_out_filters_skills_and_live_clients(self):
+        from tooling.manifest import load_manifest, resolve_skill_sources
+        from tooling.parity import policy
+
+        config = self.root / "manifest.yaml"
+        config.write_text("disabled_clients: [typo]")
+        with self.assertRaisesRegex(ValueError, "disabled_clients"):
+            load_manifest(self.root)
+        parity = self.root / "parity.yaml"
+        parity.write_text("parity: {clients: [codex, claude, agy], windows_clients: [hermes, hermes/review]}")
+        manifest = dict(disabled_clients=["agy", "hermes"], parity_file=str(parity),
+                        skill_sources={"local": {"path": "source"}})
+        self.assertEqual(policy(manifest)["clients"], ["codex", "claude"])
+        self.assertEqual(policy(manifest)["windows_clients"], [])
+        source = resolve_skill_sources(manifest, self.home, "win")["local"]
+        self.assertFalse(source["hermes_external_dir"])
+        self.assertFalse(any(".gemini" in p.parts for p in source["targets"]))
+
+    def test_opt_out(self):
+        (self.root / "manifest.yaml").write_text("mcp_servers: {demo: {url: 'https://example.org'}}")
+        (self.root / "manifest.local.yaml").write_text("disabled_clients: [agy, hermes]\n")
+        hermes = self.home / ".hermes/config.yaml"
+        hermes.parent.mkdir()
+        hermes.write_text("approvals: {mode: manual}\n")
+        originals = {p: p.read_bytes() for p in (hermes, self.agy)}
+        args = ["--home", str(self.home), "--repo-root", str(self.root)]
+        self.assertEqual(main([*args, "sync", "--apply"]), 0)
+        self.assertEqual(self.cli("sync", "--full-access", "--apply"), 0)
+        self.assertEqual(self.cli("doctor", "--full-access"), 0)
+        self.assertFalse((self.home / ".gemini/GEMINI.md").exists())
+        self.assertFalse((self.home / ".gemini/config/mcp_config.json").exists())
+        self.assertTrue((self.home / ".claude/CLAUDE.md").exists())
+        for path, raw in originals.items():
+            self.assertEqual(path.read_bytes(), raw)
+
     def test_explicit_access_idempotent(self):
         original = self.codex.read_bytes()
         self.assertEqual(self.cli("sync", "--full-access"), 0)
@@ -96,6 +131,6 @@ class DesktopTests(unittest.TestCase):
         source.write_text("raise RuntimeError()\nDEFAULT_CONFIG: dict = {'approvals': build()}\n")
         hermes.write_text("approvals:\n  mode: manual\n")
         self.assertTrue(hermes_options(hermes)["options"]["approvals"]["configured"])
-        result = main(["--home", str(self.home), "--platform", "linux", "desktop", "sync", "--full-access"])
+        result = self.cli("sync", "--full-access", "--platform", "linux")
         self.assertEqual(result, 1)
         self.assertIn("manual", hermes.read_text())

@@ -57,6 +57,9 @@ def load_manifest(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
         data = _deep_merge(data, local_data)
     if not isinstance(data.get("mcp_servers", {}), dict):
         raise ValueError("Expected a server mapping in the manifest.")
+    disabled = data.get("disabled_clients", [])
+    if not isinstance(disabled, list) or any(x not in ("agy", "hermes") for x in disabled):
+        raise ValueError("disabled_clients must be a list containing only agy or hermes")
     return data
 
 
@@ -174,6 +177,12 @@ def resolve_skill_sources(
         if resolved.keys() & locked.keys():
             raise ValueError("Duplicate local and registry source names")
         resolved.update(locked)
+    disabled = manifest.get("disabled_clients", [])
+    for source in resolved.values():
+        if "hermes" in disabled:
+            source["hermes_external_dir"] = False
+        if "agy" in disabled:
+            source["targets"] = [p for p in source["targets"] if not p.is_relative_to(home / ".gemini")]
     return resolved
 
 

@@ -13,13 +13,24 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-from tooling.doctor import run_doctor
+from tooling.doctor import _check_cli_entry, run_doctor
 from tooling.hooks import run_hooks
 from tooling.manifest import detect_platform, load_manifest, resolve_mcps, venv_python
 from tooling.sync import hermes_config_path, run_sync
 
 
 class ToolingTests(unittest.TestCase):
+    def test_cf_auth_reads_status_even_on_successful_exit(self):
+        item = {"name": "cf", "auth_cmd": ["auth", "whoami"]}
+        with patch("tooling.doctor.shutil.which", return_value="cf"), patch("tooling.doctor.subprocess.run") as run:
+            for value in [True, False, "false", None]:
+                run.return_value = subprocess.CompletedProcess([], 0, json.dumps({"authenticated": value}))
+                issue, info = _check_cli_entry(item, True)
+                self.assertEqual(issue is None, value is True)
+                self.assertEqual(info is not None, value is True)
+            run.return_value = subprocess.CompletedProcess([], 0, "unexpected private output")
+            self.assertEqual(_check_cli_entry(item, True), ("cli `cf` returned an unknown auth status", None))
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
@@ -270,7 +281,7 @@ instructions:
         with patch("tooling.doctor.shutil.which", side_effect=lambda c: f"/usr/bin/{c}" if c in ("cf", "gcloud") else None):
             with patch(
                 "tooling.doctor.subprocess.run",
-                side_effect=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout="ok\n" if "cf" in cmd[0] else "", stderr=""),
+                side_effect=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout='{"authenticated": true}' if "cf" in cmd[0] else "", stderr=""),
             ):
                 buf = StringIO()
                 with redirect_stdout(buf):
@@ -279,7 +290,7 @@ instructions:
                 self.assertIn("cli `gcloud` has no active account", buf.getvalue())
 
             with patch("tooling.doctor.subprocess.run", return_value=subprocess.CompletedProcess(
-                [], 0, stdout="fixture account", stderr=""
+                [], 0, stdout='{"authenticated": true}', stderr=""
             )):
                 buf = StringIO()
                 with redirect_stdout(buf):
