@@ -103,3 +103,31 @@ class LocalSettingsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             tokens.save_credentials("alias", self.creds)
         self.assertFalse((self.root / "other").exists())
+
+
+class BingSetupTests(unittest.TestCase):
+    def test_hidden_entry_verifies_before_saving_and_never_replaces(self):
+        from tooling.auth import run_auth_bing
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"BING_WEBMASTER_API_KEY": ""}), \
+                patch("getpass.getpass", return_value="test-value-12345678") as prompt, \
+                patch("sys.stdin.isatty", return_value=True), patch("subprocess.run") as git, \
+                patch("requests.get") as get:
+            folder = Path(tmp)
+            path = folder / ".env"
+            original = b"BING_WEBMASTER_API_KEY=\r\n# other\r\n"
+            path.write_bytes(original)
+            git.return_value.returncode = 1
+            self.assertEqual(run_auth_bing(folder), 1)
+            prompt.assert_not_called()
+            git.return_value.returncode = 0
+            get.return_value.status_code = 403
+            self.assertEqual(run_auth_bing(folder), 1)
+            self.assertEqual(path.read_bytes(), original)
+            get.return_value.status_code = 200
+            get.return_value.json.return_value = {"d": []}
+            self.assertEqual(run_auth_bing(folder), 0)
+            self.assertEqual(path.read_bytes(), original.replace(b"=", b"=test-value-12345678"))
+            self.assertEqual(run_auth_bing(folder), 0)
+            self.assertEqual(prompt.call_count, 2)
+            self.assertFalse(get.call_args.kwargs["allow_redirects"])

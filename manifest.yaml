@@ -48,6 +48,7 @@ mcp_servers:
     description: OpenSEO MCP server (requires one-time OAuth login per harness).
 
   maps_code_assist:
+    canonical_name: true
     transport: http
     url: https://mapscodeassist.googleapis.com/mcp
     enabled: true

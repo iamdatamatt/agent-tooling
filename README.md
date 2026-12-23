@@ -64,6 +64,16 @@ for the same ID. This catches a different registration, but does not verify
 provider access. Check the AI agent setting in Google Auth Platform and test
 a read after sign-in. Keep client secrets and user tokens out of Git.
 
+### Verify the whole setup
+
+Use [the workstation checklist](docs/verification.md) after sync. Run
+`python -m tooling doctor --live-mcps codex` or replace `codex` with `claude`
+to check the actual client. Ordinary doctor reports extra local servers for
+review. A successful configuration check can still leave a provider signed out.
+
+Run `python -m tooling auth bing` in a terminal to enter a key privately
+or verify the current key against Bing.
+
 ## Updating an installation
 
 Run the bootstrap script after pulling updates to install required packages. Preview sync before applying it. Reinstall managed hooks with `python -m tooling hooks install --apply` from the activated environment. Custom Git hooks are skipped.

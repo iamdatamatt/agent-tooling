@@ -68,7 +68,7 @@ def load_manifest(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
 
 
 # "runtime" has no effect but appears in existing local manifests.
-MCP_KEYS = {"transport", "url", "auth", "auth_check", "description", "enabled", "script", "command", "args", "runtime"}
+MCP_KEYS = {"transport", "url", "auth", "auth_check", "description", "enabled", "script", "command", "args", "runtime", "canonical_name"}
 
 
 def resolve_mcps(
@@ -88,8 +88,11 @@ def resolve_mcps(
             raise ValueError(f"Unsupported manifest settings for {name}: {', '.join(unknown)}. "
                              "Put environment variables and headers in the client config, or secrets in .env.")
         transport = cfg.get("transport") or ("http" if cfg.get("url") else "stdio")
+        if "canonical_name" in cfg and (transport != "http" or not isinstance(cfg["canonical_name"], bool)):
+            raise ValueError(f"canonical_name requires an HTTP server and a boolean for {name}")
         if transport == "http":
             resolved[name] = {
+                "canonical_name": cfg.get("canonical_name", False),
                 "transport": "http",
                 "url": str(cfg["url"]).strip(),
                 "auth": cfg.get("auth"),

@@ -71,6 +71,10 @@ def inventory(home, platform, disabled=()):
     for name, path in settings_files(home, platform).items():
         if "hermes" not in disabled and name.startswith("hermes/") and path.is_file():
             result["mcp_names"][name] = sorted(_read_harness_servers("hermes", path)[0])
+    if platform == "mac":
+        config = (home or Path.home()) / "Library/Application Support/Claude/claude_desktop_config.json"
+        if config.is_file():
+            result["mcp_names"]["claude_desktop"] = sorted(_read_harness_servers("claude", config)[0])
     desktop = (home or Path.home()) / ".gemini/config/config.json"
     if "agy" not in disabled and desktop.is_file():
         result["antigravity_desktop_preset"] = get_value(read_settings(desktop)[1], "userSettings.permissionPreset")
@@ -158,8 +162,8 @@ def compare(previous, current):
                    if k in current["settings"][name] and left.get(k) != right.get(k)}
         if changed:
             result["settings"][name] = changed
-    for name in previous["mcp_names"].keys() & current["mcp_names"].keys():
-        left, right = set(previous["mcp_names"][name]), set(current["mcp_names"][name])
+    for name in previous["mcp_names"].keys() | current["mcp_names"].keys():
+        left, right = set(previous["mcp_names"].get(name, [])), set(current["mcp_names"].get(name, []))
         if left != right:
             result["mcp_names"][name] = {"previous_only": sorted(left - right), "current_only": sorted(right - left)}
     result["same_preferences"] = previous.get("preferences") == current.get("preferences")

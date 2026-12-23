@@ -100,6 +100,49 @@ class SyncTests(unittest.TestCase):
             self.assertEqual(set(entries), {"new"})
             self.assertEqual(entries["new"]["url"], self.url)
 
+    def test_canonical_name_is_previewed_and_not_claimed(self):
+        path = self.paths["codex"]
+        path.parent.mkdir(parents=True)
+        initial = f'[mcp_servers.legacy]\nurl = "{self.url}"\n'
+        path.write_text(initial)
+        config = {"current": {**self.http, "canonical_name": True}}
+        self.assertIn("RENAME legacy -> current", self.apply(config, apply=False))
+        self.assertEqual(path.read_text(), initial)
+        self.apply(config)
+        self.assertNotIn("RENAME", self.apply(config))
+        self.apply({}, prune=True)
+        self.assertEqual(tomllib.loads(path.read_text())["mcp_servers"], {"current": self.http})
+
+    def test_canonical_name_rejects_ambiguous_and_private_aliases(self):
+        path = self.paths["claude"]
+        path.parent.mkdir(parents=True)
+        for old in ({"one": self.http, "two": self.http}, {"one": {**self.http, "headers": {}}},
+                    {"one": {**self.http, "disabled": True}}):
+            path.write_text(json.dumps({"mcpServers": old}))
+            with self.assertRaises(sync.ConnectionConflict):
+                self.apply({"current": {**self.http, "canonical_name": True}})
+            self.assertEqual(json.loads(path.read_text())["mcpServers"], old)
+
+    def test_extras_are_advisory_but_canonical_name_drift_is_reported(self):
+        from tooling.doctor import run_doctor
+
+        self.apply({"current": {**self.http, "canonical_name": True}})
+        path = self.paths["claude"]
+        config = json.loads(path.read_text())
+        servers = config["mcpServers"]
+        servers["local"] = {"command": "demo"}
+        servers["off"] = {"command": "disabled", "enabled": False}
+        path.write_text(json.dumps(config))
+        with redirect_stdout(StringIO()) as out:
+            run_doctor(self.root, "linux", self.home)
+        self.assertIn("review local MCPs for sharing or retirement: local", out.getvalue())
+        self.assertNotIn("local, off", out.getvalue())
+        servers["old"] = servers.pop("current")
+        path.write_text(json.dumps(config))
+        with redirect_stdout(StringIO()) as out:
+            self.assertEqual(run_doctor(self.root, "linux", self.home), 1)
+        self.assertIn("rename old to current", out.getvalue())
+
     def test_alias_changing_its_endpoint_cannot_satisfy_another_server(self):
         self.apply({"old": self.http})
         self.apply({"new": self.http, "old": {"url": "https://example.org/other"}})

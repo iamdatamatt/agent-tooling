@@ -284,6 +284,21 @@ def sync_mcp_file(
         ):
             matched_name, cur = None, None
         if cur is not None and _mcp_matches(cur, spec, hermes=hermes):
+            if matched_name != name and spec.get("canonical_name"):
+                # Only migrate a single plain HTTP registration. Credentials, tool
+                # permissions and external references can be tied to a server name.
+                matches = [k for k, v in servers.items() if isinstance(v, dict) and _mcp_matches(v, spec)]
+                if (label not in ("Codex", "Claude") or matched_name in mcps or name in servers
+                        or len(matches) != 1 or spec.get("auth") or spec.get("auth_check")
+                        or set(cur) - {"type", "url"} or cur.get("type", "http") != "http"):
+                    raise ConnectionConflict(f"{label}: review alias {matched_name} before renaming to {name}")
+                actions.append(f"[{label}] RENAME {matched_name} -> {name}")
+                changes[matched_name] = None
+                servers[name] = servers.pop(matched_name)
+                changes[name] = servers[name]
+                if matched_name in owned:
+                    owned[name] = owned.pop(matched_name)
+                continue
             alias = f" via '{matched_name}'" if matched_name != name else ""
             actions.append(f"[{label}] SKIP   {name} (in sync{alias})")
             continue

@@ -34,6 +34,15 @@ Keep private backups off-device in encrypted storage if needed.
   `python -m tooling sync`. Review other values individually. Do not import the
   whole inventory into a vendor settings file.
 
+## Inspect Mac apps
+
+File inventory also reads the names of local servers in Claude Desktop's
+user config on macOS. Check Extensions and account connectors in the app.
+Claude Code has a separate MCP configuration. ChatGPT local Codex settings
+can share a file with the CLI. Account instructions, cloud settings and
+native plugin state require separate verification. The Windows UI scripts
+cannot inspect Mac windows. See [verification](verification.md).
+
 ## Inspect Windows apps
 
 ```sh

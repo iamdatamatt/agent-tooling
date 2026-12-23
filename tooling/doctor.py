@@ -188,6 +188,7 @@ def run_doctor(
     verbose: bool = False,
     smoke: bool = False,
     live_skills: bool = False,
+    live_mcps: str | None = None,
 ) -> int:
     plat = plat or detect_platform()
     explicit_home = home
@@ -246,6 +247,7 @@ def run_doctor(
             checks[f"hermes/{name}"] = config
     except ValueError as exc:
         issues.append(str(exc))
+    live_names = {}
     for h_name, h_path in checks.items():
         kind = h_name.split("/")[0]
         try:
@@ -276,14 +278,35 @@ def run_doctor(
                 issues.append(f"{h_name}: {mcp_name} disabled")
             elif matched_name:
                 matched_keys.add(matched_name)
+                if h_name == live_mcps:
+                    live_names[mcp_name] = matched_name
+                if matched_name != mcp_name and spec.get("canonical_name"):
+                    issues.append(f"{h_name}: rename {matched_name} to {mcp_name} (preview sync)")
                 duplicates = [n for n, cfg in servers.items() if n != matched_name
                               and cfg.get("enabled") is not False and not cfg.get("disabled")
                               and _mcp_matches(cfg, spec)]
                 if duplicates:
                     issues.append(f"{h_name}: duplicate {mcp_name} via {', '.join(duplicates)}")
-        extras = sorted(set(servers.keys()) - matched_keys - set(mcps.keys()))
-        if extras and verbose:
-            infos.append(f"{h_name}: unmanaged servers: {', '.join(extras)}")
+        extras = servers.keys() - matched_keys - mcps.keys()
+        active = sorted(k for k in extras if servers[k].get("enabled") is not False and not servers[k].get("disabled"))
+        if active:
+            infos.append(f"{h_name}: review local MCPs for sharing or retirement: {', '.join(active)}")
+        if verbose and extras - set(active):
+            infos.append(f"{h_name}: disabled local MCPs: {', '.join(sorted(extras - set(active)))}")
+
+    if live_mcps:
+        from .live_mcps import check
+        if explicit_home is not None or plat != detect_platform() or live_mcps not in ("codex", "claude"):
+            issues.append("Live MCP checks require a native Codex or Claude installation")
+        elif live_names.keys() != mcps.keys() or not live_names:
+            issues.append(f"{live_mcps}: fix missing, disabled or changed servers before live discovery")
+        else:
+            try:
+                failures, summary = check(live_mcps, live_names, home)
+                issues.extend(failures)
+                infos.extend(summary)
+            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+                issues.append(f"{live_mcps}: live MCP discovery failed ({type(exc).__name__})")
 
     try:
         prefs = preferences(repo_root)
