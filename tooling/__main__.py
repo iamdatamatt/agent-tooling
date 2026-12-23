@@ -157,7 +157,11 @@ def main(argv: list[str] | None = None) -> int:
         from .auth import run_auth_google
 
         if args.provider == "google":
-            return run_auth_google(account=args.account, client_secrets=args.client_secrets, preset=args.preset)
+            from .manifest import load_manifest
+
+            expected = load_manifest(args.repo_root).get("google_client_id")
+            return run_auth_google(account=args.account, client_secrets=args.client_secrets,
+                                   preset=args.preset, expected_client=expected)
     if args.cmd == "hooks":
         from .hooks import run_hooks
 

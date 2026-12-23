@@ -96,7 +96,7 @@ async def _smoke_test_stdio(command: str, args: list[str]) -> tuple[bool, str]:
 
 def _check_auth(
     auth_spec: str | None, env_map: dict[str, str], home: Path, repo_root: Path = REPO_ROOT,
-    preset: str = "ga4_gsc",
+    preset: str = "ga4_gsc", expected_client: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Return (error_issue, info_note)."""
     if not auth_spec:
@@ -118,6 +118,14 @@ def _check_auth(
         if not tokens:
             return (f"Google OAuth not configured. Run `python -m tooling auth google "
                     f"--preset {preset} --client-secrets <path>`", None)
+        if expected_client:
+            for path in tokens:
+                try:
+                    saved = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    return "Cannot read Google OAuth credentials.", None
+                if not isinstance(saved, dict) or saved.get("client_id") != expected_client:
+                    return "Saved Google OAuth client differs from google_client_id. Sign in with the configured client.", None
         return None, f"{len(tokens)} account(s) configured"
     return None, None
 
@@ -297,7 +305,8 @@ def run_doctor(
     # 4. Auth checks (presence only, never print secrets)
     for mcp_name, spec in mcps.items():
         preset = "workspace" if mcp_name == "google_workspace" else "ga4_gsc"
-        err, note = _check_auth(spec.get("auth_check"), env_map, home, repo_root, preset)
+        err, note = _check_auth(spec.get("auth_check"), env_map, home, repo_root, preset,
+                                manifest.get("google_client_id"))
         if err:
             issues.append(f"{mcp_name}: {err}")
         elif note and verbose:

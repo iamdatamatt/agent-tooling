@@ -57,6 +57,10 @@ def load_manifest(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
         data = _deep_merge(data, local_data)
     if not isinstance(data.get("mcp_servers", {}), dict):
         raise ValueError("Expected a server mapping in the manifest.")
+    if "google_client_id" in data:
+        client = data["google_client_id"]
+        if not isinstance(client, str) or not client.strip() or client != client.strip():
+            raise ValueError("Expected a non-empty Google OAuth client ID.")
     disabled = data.get("disabled_clients", [])
     if not isinstance(disabled, list) or any(x not in ("agy", "hermes") for x in disabled):
         raise ValueError("disabled_clients must be a list containing only agy or hermes")

@@ -57,6 +57,13 @@ On Windows, replace `.venv/bin/python` with `.venv/Scripts/python.exe`.
 - `python -m tooling hooks {install|uninstall} [--apply]` — Wire `doctor --quiet` into Claude Code `SessionStart` and git `post-merge`/`post-checkout`. Existing custom Git hooks are preserved. Harnesses without hook support get a reminder block in `AGENTS.md` / `GEMINI.md`.
 - `python -m tooling auth google [--account <name>] [--preset ga4_gsc|workspace|all] --client-secrets <file>` — The default `ga4_gsc` grants read-only access to Analytics and Search Console. Choose `workspace` for Workspace access including writes, or `all` for both sets. Signing in again replaces the saved credentials for that account. The names `auto` and `all` are reserved for routing.
 
+For a shared OAuth registration, set `google_client_id` in the ignored
+`manifest.local.yaml` to the expected client ID. Google sign-in checks the
+client JSON before opening a browser. Doctor checks the saved account files
+for the same ID. This catches a different registration, but does not verify
+provider access. Check the AI agent setting in Google Auth Platform and test
+a read after sign-in. Keep client secrets and user tokens out of Git.
+
 ## Updating an installation
 
 Run the bootstrap script after pulling updates to install required packages. Preview sync before applying it. Reinstall managed hooks with `python -m tooling hooks install --apply` from the activated environment. Custom Git hooks are skipped.

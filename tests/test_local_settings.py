@@ -39,6 +39,23 @@ class LocalSettingsTests(unittest.TestCase):
         self.assertIsNone(_check_auth("google_oauth", env, self.root, self.root)[0])
         self.assertIsNone(_check_auth("env:BING_WEBMASTER_API_KEY", env, self.root)[0])
 
+    def test_client_pin_checks_existing_and_new_logins(self):
+        from tooling.auth import run_auth_google
+
+        path = tokens.token_path("fixture")
+        path.parent.mkdir()
+        path.write_text('{"client_id":"example"}')
+        for expected in ("example", "different"):
+            issue, _ = _check_auth("google_oauth", {}, self.root, expected_client=expected)
+            self.assertEqual(issue is None, expected == "example")
+        path.write_text('{"installed":{"client_id":"example"}}')
+        with patch("google_auth_oauthlib.flow.InstalledAppFlow.from_client_config") as factory:
+            self.assertEqual(run_auth_google(client_secrets=str(path), expected_client="different"), 1)
+            factory.assert_not_called()
+            with patch("servers.google_tokens.save_credentials"):
+                self.assertEqual(run_auth_google(client_secrets=str(path), expected_client="example"), 0)
+            factory.assert_called_once()
+
     def test_private_replacement_survives_interrupted_write(self):
         tokens.save_credentials("team", self.creds)
         path = tokens.token_path("team")

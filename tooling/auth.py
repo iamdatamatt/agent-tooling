@@ -1,6 +1,7 @@
 """Per-machine Google OAuth helper (GA4/GSC and Google Workspace MCP scopes)."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 GA4_GSC_SCOPES = [
@@ -34,7 +35,8 @@ SCOPE_PRESETS: dict[str, list[str]] = {
 }
 
 
-def run_auth_google(account: str = "workspace", client_secrets: str = "", preset: str = "ga4_gsc") -> int:
+def run_auth_google(account: str = "workspace", client_secrets: str = "", preset: str = "ga4_gsc",
+                    expected_client: str | None = None) -> int:
     try:
         from google_auth_oauthlib.flow import InstalledAppFlow
         from servers.google_tokens import save_credentials, validate_account
@@ -60,7 +62,19 @@ def run_auth_google(account: str = "workspace", client_secrets: str = "", preset
         return 1
 
     scopes = SCOPE_PRESETS[preset]
-    flow = InstalledAppFlow.from_client_secrets_file(client_secrets, scopes)
+    try:
+        config = json.loads(Path(client_secrets).read_text(encoding="utf-8-sig"))
+        if expected_client:
+            client = config.get("installed") if "web" not in config else config.get("web")
+            if "web" in config and "installed" in config:
+                raise ValueError("Ambiguous Google OAuth configuration")
+            if not isinstance(client, dict) or client.get("client_id") != expected_client:
+                print("Google OAuth client does not match google_client_id. Check the client JSON.")
+                return 1
+        flow = InstalledAppFlow.from_client_config(config, scopes)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        print("Cannot read Google OAuth client configuration.")
+        return 1
     creds = flow.run_local_server(port=0)
     save_credentials(account, creds)
     print(f"Saved Google sign-in (preset={preset}).")
