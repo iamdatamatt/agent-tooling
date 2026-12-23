@@ -57,11 +57,18 @@ def load_manifest(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
         data = _deep_merge(data, local_data)
     if not isinstance(data.get("mcp_servers", {}), dict):
         raise ValueError("Expected a server mapping in the manifest.")
+    if "google_client_id" in data:
+        client = data["google_client_id"]
+        if not isinstance(client, str) or not client.strip() or client != client.strip():
+            raise ValueError("Expected a non-empty Google OAuth client ID.")
+    disabled = data.get("disabled_clients", [])
+    if not isinstance(disabled, list) or any(x not in ("agy", "hermes") for x in disabled):
+        raise ValueError("disabled_clients must be a list containing only agy or hermes")
     return data
 
 
 # "runtime" has no effect but appears in existing local manifests.
-MCP_KEYS = {"transport", "url", "auth", "auth_check", "description", "enabled", "script", "command", "args", "runtime"}
+MCP_KEYS = {"transport", "url", "auth", "auth_check", "description", "enabled", "script", "command", "args", "runtime", "canonical_name"}
 
 
 def resolve_mcps(
@@ -81,8 +88,11 @@ def resolve_mcps(
             raise ValueError(f"Unsupported manifest settings for {name}: {', '.join(unknown)}. "
                              "Put environment variables and headers in the client config, or secrets in .env.")
         transport = cfg.get("transport") or ("http" if cfg.get("url") else "stdio")
+        if "canonical_name" in cfg and (transport != "http" or not isinstance(cfg["canonical_name"], bool)):
+            raise ValueError(f"canonical_name requires an HTTP server and a boolean for {name}")
         if transport == "http":
             resolved[name] = {
+                "canonical_name": cfg.get("canonical_name", False),
                 "transport": "http",
                 "url": str(cfg["url"]).strip(),
                 "auth": cfg.get("auth"),
@@ -174,6 +184,12 @@ def resolve_skill_sources(
         if resolved.keys() & locked.keys():
             raise ValueError("Duplicate local and registry source names")
         resolved.update(locked)
+    disabled = manifest.get("disabled_clients", [])
+    for source in resolved.values():
+        if "hermes" in disabled:
+            source["hermes_external_dir"] = False
+        if "agy" in disabled:
+            source["targets"] = [p for p in source["targets"] if not p.is_relative_to(home / ".gemini")]
     return resolved
 
 

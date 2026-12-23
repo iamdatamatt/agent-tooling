@@ -41,10 +41,13 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--quiet", action="store_true", help="Print one line only when drift is found.")
     d.add_argument("--verbose", action="store_true")
     d.add_argument("--live-skills", action="store_true", help="Probe local clients without a model turn.")
+    d.add_argument("--live-mcps", choices=("codex", "claude"),
+                   help="Check managed servers through a native client. May start local servers and contact providers.")
     d.add_argument("--smoke", action="store_true", help="Run stdio initialize + tools/list checks.")
 
     a = sub.add_parser("auth", parents=[common], help="Authenticate local data sources.")
     asub = a.add_subparsers(dest="provider", required=True)
+    asub.add_parser("bing", help="Verify the Bing key or enter it privately in Terminal.")
     ag = asub.add_parser("google", parents=[common], help="Run Google OAuth flow for GA4/GSC and/or Workspace MCP.")
     ag.add_argument("--account", default="workspace")
     ag.add_argument("--client-secrets", default="")
@@ -65,6 +68,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # Child parsers must not replace options already parsed on the parent.
     if args.cmd == "auth" and (hasattr(args, "home") or hasattr(args, "repo_root")):
+        if args.provider == "bing":
+            ap.error("Bing setup uses the current tooling checkout.")
         ap.error("For Google sign-in, set GOOGLE_TOKEN_DIR to select the account directory.")
     args.repo_root = getattr(args, "repo_root", REPO_ROOT).expanduser().resolve()
     args.home = getattr(args, "home", None)
@@ -87,6 +92,12 @@ def main(argv: list[str] | None = None) -> int:
         import requests
         import yaml
         from .desktop import run_desktop
+        from .manifest import detect_platform
+
+        if (args.live or args.live_skills) and detect_platform() not in ("win", "wsl"):
+            print("Desktop UI checks require Windows or WSL. Use desktop doctor for local files. "
+                  "Verify account settings in the app separately.")
+            return 1
 
         if args.live_skills and (args.action != "doctor" or args.home is not None):
             ap.error("Use desktop doctor --live-skills with the native user.")
@@ -152,12 +163,20 @@ def main(argv: list[str] | None = None) -> int:
             verbose=args.verbose,
             smoke=args.smoke,
             live_skills=args.live_skills,
+            live_mcps=args.live_mcps,
         )
     if args.cmd == "auth":
-        from .auth import run_auth_google
+        from .auth import run_auth_bing, run_auth_google
+
+        if args.provider == "bing":
+            return run_auth_bing(REPO_ROOT)
 
         if args.provider == "google":
-            return run_auth_google(account=args.account, client_secrets=args.client_secrets, preset=args.preset)
+            from .manifest import load_manifest
+
+            expected = load_manifest(args.repo_root).get("google_client_id")
+            return run_auth_google(account=args.account, client_secrets=args.client_secrets,
+                                   preset=args.preset, expected_client=expected)
     if args.cmd == "hooks":
         from .hooks import run_hooks
 

@@ -27,6 +27,15 @@ def policy(manifest):
         values = cfg.get(key, [])
         require(isinstance(values, list) and all(isinstance(x, str) and x for x in values),
                 f"Expected a list for {key}")
+    disabled = manifest.get("disabled_clients", [])
+    if disabled:
+        cfg["disabled_clients"] = disabled
+        for key in ("clients", "windows_clients"):
+            cfg[key] = [c for c in cfg.get(key, []) if c.split("/")[0] not in disabled]
+        if "agy" in disabled:
+            cfg["windows_agy_manifest"] = False
+        if "hermes" in disabled:
+            cfg["retired_hermes_prefixes"] = []
     return cfg
 
 
@@ -124,6 +133,8 @@ def issues(home, paths, cfg, sources):
     for directory in [home / ".agents/skills", paths["codex"].parent / "skills", claude / "skills",
                       home / ".gemini/config/skills", home / ".gemini/antigravity/skills",
                       home / ".gemini/antigravity-cli/skills"]:
+        if "agy" in cfg.get("disabled_clients", []) and directory.is_relative_to(home / ".gemini"):
+            continue
         for skill in directory.glob("*/SKILL.md"):
             name = skill.parent.name
             if name in managed and skill.parent.resolve() != managed[name]:

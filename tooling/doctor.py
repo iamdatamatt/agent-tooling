@@ -96,7 +96,7 @@ async def _smoke_test_stdio(command: str, args: list[str]) -> tuple[bool, str]:
 
 def _check_auth(
     auth_spec: str | None, env_map: dict[str, str], home: Path, repo_root: Path = REPO_ROOT,
-    preset: str = "ga4_gsc",
+    preset: str = "ga4_gsc", expected_client: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Return (error_issue, info_note)."""
     if not auth_spec:
@@ -118,6 +118,14 @@ def _check_auth(
         if not tokens:
             return (f"Google OAuth not configured. Run `python -m tooling auth google "
                     f"--preset {preset} --client-secrets <path>`", None)
+        if expected_client:
+            for path in tokens:
+                try:
+                    saved = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    return "Cannot read Google OAuth credentials.", None
+                if not isinstance(saved, dict) or saved.get("client_id") != expected_client:
+                    return "Saved Google OAuth client differs from google_client_id. Sign in with the configured client.", None
         return None, f"{len(tokens)} account(s) configured"
     return None, None
 
@@ -157,6 +165,16 @@ def _check_cli_entry(item: dict[str, Any], check_auth: bool) -> tuple[str | None
 
     if r.returncode != 0:
         return f"cli `{name}` not authenticated", None
+    # cf auth whoami exits successfully even when no user is signed in.
+    if name == "cf" and auth_cmd == ["auth", "whoami"]:
+        try:
+            status = json.loads(r.stdout)
+        except (ValueError, TypeError):
+            status = None
+        if not isinstance(status, dict) or not isinstance(status.get("authenticated"), bool):
+            return "cli `cf` returned an unknown auth status", None
+        if not status["authenticated"]:
+            return "cli `cf` not authenticated", None
     if item.get("auth_expect_output") and not (r.stdout or "").strip():
         return f"cli `{name}` has no active account", None
     return None, f"cli `{name}`: authenticated"
@@ -170,6 +188,7 @@ def run_doctor(
     verbose: bool = False,
     smoke: bool = False,
     live_skills: bool = False,
+    live_mcps: str | None = None,
 ) -> int:
     plat = plat or detect_platform()
     explicit_home = home
@@ -221,12 +240,14 @@ def run_doctor(
     # 3. Harness config drift
     hermes_ext_norm = None
     from .sync import skill_profiles
-    checks = dict(paths)
+    disabled = manifest.get("disabled_clients", [])
+    checks = {k: v for k, v in paths.items() if k not in disabled}
     try:
         for name, config in skill_profiles(manifest, paths["hermes"], "hermes_mcp_profiles").items():
             checks[f"hermes/{name}"] = config
     except ValueError as exc:
         issues.append(str(exc))
+    live_names = {}
     for h_name, h_path in checks.items():
         kind = h_name.split("/")[0]
         try:
@@ -257,14 +278,35 @@ def run_doctor(
                 issues.append(f"{h_name}: {mcp_name} disabled")
             elif matched_name:
                 matched_keys.add(matched_name)
+                if h_name == live_mcps:
+                    live_names[mcp_name] = matched_name
+                if matched_name != mcp_name and spec.get("canonical_name"):
+                    issues.append(f"{h_name}: rename {matched_name} to {mcp_name} (preview sync)")
                 duplicates = [n for n, cfg in servers.items() if n != matched_name
                               and cfg.get("enabled") is not False and not cfg.get("disabled")
                               and _mcp_matches(cfg, spec)]
                 if duplicates:
                     issues.append(f"{h_name}: duplicate {mcp_name} via {', '.join(duplicates)}")
-        extras = sorted(set(servers.keys()) - matched_keys - set(mcps.keys()))
-        if extras and verbose:
-            infos.append(f"{h_name}: unmanaged servers: {', '.join(extras)}")
+        extras = servers.keys() - matched_keys - mcps.keys()
+        active = sorted(k for k in extras if servers[k].get("enabled") is not False and not servers[k].get("disabled"))
+        if active:
+            infos.append(f"{h_name}: review local MCPs for sharing or retirement: {', '.join(active)}")
+        if verbose and extras - set(active):
+            infos.append(f"{h_name}: disabled local MCPs: {', '.join(sorted(extras - set(active)))}")
+
+    if live_mcps:
+        from .live_mcps import check
+        if explicit_home is not None or plat != detect_platform() or live_mcps not in ("codex", "claude"):
+            issues.append("Live MCP checks require a native Codex or Claude installation")
+        elif live_names.keys() != mcps.keys() or not live_names:
+            issues.append(f"{live_mcps}: fix missing, disabled or changed servers before live discovery")
+        else:
+            try:
+                failures, summary = check(live_mcps, live_names, home)
+                issues.extend(failures)
+                infos.extend(summary)
+            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+                issues.append(f"{live_mcps}: live MCP discovery failed ({type(exc).__name__})")
 
     try:
         prefs = preferences(repo_root)
@@ -278,7 +320,7 @@ def run_doctor(
     if manifest.get("check_full_access") is True:
         from .desktop import changes
         try:
-            for name, _, _, diff in changes(explicit_home, plat):
+            for name, _, _, diff in changes(explicit_home, plat, disabled):
                 issues.append(f"{name}: access default differs ({', '.join(diff)})")
         except (OSError, ValueError, TypeError, yaml.YAMLError):
             issues.append("cannot check access defaults")
@@ -286,7 +328,8 @@ def run_doctor(
     # 4. Auth checks (presence only, never print secrets)
     for mcp_name, spec in mcps.items():
         preset = "workspace" if mcp_name == "google_workspace" else "ga4_gsc"
-        err, note = _check_auth(spec.get("auth_check"), env_map, home, repo_root, preset)
+        err, note = _check_auth(spec.get("auth_check"), env_map, home, repo_root, preset,
+                                manifest.get("google_client_id"))
         if err:
             issues.append(f"{mcp_name}: {err}")
         elif note and verbose:

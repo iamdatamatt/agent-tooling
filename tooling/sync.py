@@ -284,6 +284,21 @@ def sync_mcp_file(
         ):
             matched_name, cur = None, None
         if cur is not None and _mcp_matches(cur, spec, hermes=hermes):
+            if matched_name != name and spec.get("canonical_name"):
+                # Only migrate a single plain HTTP registration. Credentials, tool
+                # permissions and external references can be tied to a server name.
+                matches = [k for k, v in servers.items() if isinstance(v, dict) and _mcp_matches(v, spec)]
+                if (label not in ("Codex", "Claude") or matched_name in mcps or name in servers
+                        or len(matches) != 1 or spec.get("auth") or spec.get("auth_check")
+                        or set(cur) - {"type", "url"} or cur.get("type", "http") != "http"):
+                    raise ConnectionConflict(f"{label}: review alias {matched_name} before renaming to {name}")
+                actions.append(f"[{label}] RENAME {matched_name} -> {name}")
+                changes[matched_name] = None
+                servers[name] = servers.pop(matched_name)
+                changes[name] = servers[name]
+                if matched_name in owned:
+                    owned[name] = owned.pop(matched_name)
+                continue
             alias = f" via '{matched_name}'" if matched_name != name else ""
             actions.append(f"[{label}] SKIP   {name} (in sync{alias})")
             continue
@@ -366,12 +381,15 @@ def instruction_changes(
         paths["agy"].parent.parent / "GEMINI.md": ("Agy", block),
     }
     hermes = paths["hermes"].parent
-    if prefs:
+    disabled = manifest.get("disabled_clients", [])
+    if prefs and "hermes" not in disabled:
         for soul in [hermes / "SOUL.md", *sorted((hermes / "profiles").glob("*/SOUL.md"))]:
             if soul.is_file() and not soul.is_symlink() and soul.resolve().is_relative_to(hermes.resolve()):
                 targets[soul] = ("Hermes", f"{MARKER_START}\n{render(prefs, 'agents')}\n{MARKER_END}\n")
     changes = []
     for path, (label, content) in targets.items():
+        if label.lower() in disabled:
+            continue
         existing = path.read_text(encoding="utf-8") if path.exists() else ""
         if prefs and (path.is_symlink() or path.resolve().is_relative_to(repo_root.resolve())):
             raise ValueError(f"Refusing private guidance in a linked file or tooling checkout: {path}")
@@ -435,6 +453,8 @@ def _unlink_dir_link(path: Path, plat: str) -> None:
 
 
 def skill_profiles(manifest, config, key="hermes_skill_profiles"):
+    if "hermes" in manifest.get("disabled_clients", []):
+        return {}
     profiles = manifest.get(key, [])
     if not isinstance(profiles, list) or not all(isinstance(n, str) and re.fullmatch(r"[a-zA-Z0-9_-]+", n)
                                                 for n in profiles):
@@ -582,6 +602,8 @@ def run_sync(
     lines: list[str] = []
     try:
         for key, label in (("hermes", "Hermes"), ("claude", "Claude"), ("codex", "Codex"), ("agy", "Agy")):
+            if key in manifest.get("disabled_clients", []):
+                continue
             lines.extend(sync_mcp_file(label, paths[key], mcps, state, prune=prune, apply=apply))
 
         for profile, config in mcp_profiles.items():

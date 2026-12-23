@@ -39,6 +39,23 @@ class LocalSettingsTests(unittest.TestCase):
         self.assertIsNone(_check_auth("google_oauth", env, self.root, self.root)[0])
         self.assertIsNone(_check_auth("env:BING_WEBMASTER_API_KEY", env, self.root)[0])
 
+    def test_client_pin_checks_existing_and_new_logins(self):
+        from tooling.auth import run_auth_google
+
+        path = tokens.token_path("fixture")
+        path.parent.mkdir()
+        path.write_text('{"client_id":"example"}')
+        for expected in ("example", "different"):
+            issue, _ = _check_auth("google_oauth", {}, self.root, expected_client=expected)
+            self.assertEqual(issue is None, expected == "example")
+        path.write_text('{"installed":{"client_id":"example"}}')
+        with patch("google_auth_oauthlib.flow.InstalledAppFlow.from_client_config") as factory:
+            self.assertEqual(run_auth_google(client_secrets=str(path), expected_client="different"), 1)
+            factory.assert_not_called()
+            with patch("servers.google_tokens.save_credentials"):
+                self.assertEqual(run_auth_google(client_secrets=str(path), expected_client="example"), 0)
+            factory.assert_called_once()
+
     def test_private_replacement_survives_interrupted_write(self):
         tokens.save_credentials("team", self.creds)
         path = tokens.token_path("team")
@@ -86,3 +103,31 @@ class LocalSettingsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             tokens.save_credentials("alias", self.creds)
         self.assertFalse((self.root / "other").exists())
+
+
+class BingSetupTests(unittest.TestCase):
+    def test_hidden_entry_verifies_before_saving_and_never_replaces(self):
+        from tooling.auth import run_auth_bing
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"BING_WEBMASTER_API_KEY": ""}), \
+                patch("getpass.getpass", return_value="test-value-12345678") as prompt, \
+                patch("sys.stdin.isatty", return_value=True), patch("subprocess.run") as git, \
+                patch("requests.get") as get:
+            folder = Path(tmp)
+            path = folder / ".env"
+            original = b"BING_WEBMASTER_API_KEY=\r\n# other\r\n"
+            path.write_bytes(original)
+            git.return_value.returncode = 1
+            self.assertEqual(run_auth_bing(folder), 1)
+            prompt.assert_not_called()
+            git.return_value.returncode = 0
+            get.return_value.status_code = 403
+            self.assertEqual(run_auth_bing(folder), 1)
+            self.assertEqual(path.read_bytes(), original)
+            get.return_value.status_code = 200
+            get.return_value.json.return_value = {"d": []}
+            self.assertEqual(run_auth_bing(folder), 0)
+            self.assertEqual(path.read_bytes(), original.replace(b"=", b"=test-value-12345678"))
+            self.assertEqual(run_auth_bing(folder), 0)
+            self.assertEqual(prompt.call_count, 2)
+            self.assertFalse(get.call_args.kwargs["allow_redirects"])

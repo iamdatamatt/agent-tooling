@@ -57,6 +57,23 @@ On Windows, replace `.venv/bin/python` with `.venv/Scripts/python.exe`.
 - `python -m tooling hooks {install|uninstall} [--apply]` — Wire `doctor --quiet` into Claude Code `SessionStart` and git `post-merge`/`post-checkout`. Existing custom Git hooks are preserved. Harnesses without hook support get a reminder block in `AGENTS.md` / `GEMINI.md`.
 - `python -m tooling auth google [--account <name>] [--preset ga4_gsc|workspace|all] --client-secrets <file>` — The default `ga4_gsc` grants read-only access to Analytics and Search Console. Choose `workspace` for Workspace access including writes, or `all` for both sets. Signing in again replaces the saved credentials for that account. The names `auto` and `all` are reserved for routing.
 
+For a shared OAuth registration, set `google_client_id` in the ignored
+`manifest.local.yaml` to the expected client ID. Google sign-in checks the
+client JSON before opening a browser. Doctor checks the saved account files
+for the same ID. This catches a different registration, but does not verify
+provider access. Check the AI agent setting in Google Auth Platform and test
+a read after sign-in. Keep client secrets and user tokens out of Git.
+
+### Verify the whole setup
+
+Use [the workstation checklist](docs/verification.md) after sync. Run
+`python -m tooling doctor --live-mcps codex` or replace `codex` with `claude`
+to check the actual client. Ordinary doctor reports extra local servers for
+review. A successful configuration check can still leave a provider signed out.
+
+Run `python -m tooling auth bing` in a terminal to enter a key privately
+or verify the current key against Bing.
+
 ## Updating an installation
 
 Run the bootstrap script after pulling updates to install required packages. Preview sync before applying it. Reinstall managed hooks with `python -m tooling hooks install --apply` from the activated environment. Custom Git hooks are skipped.
@@ -110,6 +127,17 @@ instructions. Substitute `claude-desktop` for Claude personal instructions.
 Copy replaces the clipboard. The desktop commands only include shared text and
 the selected override. They do not read app settings, change memory, or verify
 that the text has been pasted.
+
+### Optional clients
+
+To manage just Codex and Claude Code, add `disabled_clients: [agy, hermes]`
+to `manifest.local.yaml`. You can omit either name to keep managing that client.
+The default still includes all four. Preview with `python -m tooling sync`.
+
+This skips the selected clients during sync, access changes and drift checks.
+Existing files stay in place. Desktop backups still inventory all installed
+clients. Shared directories such as `~/.agents/skills` remain shared, so other
+apps that scan them can still discover skills.
 
 ### Desktop and CLI settings
 

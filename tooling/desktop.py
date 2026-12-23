@@ -12,7 +12,7 @@ import tomllib
 import yaml
 import tomlkit
 
-from .manifest import detect_platform
+from .manifest import detect_platform, load_manifest
 from .preferences import preferences, render
 from .sync import harness_paths, replace_file
 
@@ -55,30 +55,36 @@ def read_settings(path):
     return raw, data
 
 
-def inventory(home, platform):
+def inventory(home, platform, disabled=()):
     from .doctor import _read_harness_servers
 
     result = {"platform": platform, "settings": {}, "mcp_names": {}, "guidance": MAPPING["guidance"]}
     for name, path in settings_files(home, platform).items():
-        if not path.is_file():
+        if name.split("/")[0] in disabled or not path.is_file():
             continue
         spec = MAPPING["hosts"][name.split("/")[0]]
         _, data = read_settings(path)
         result["settings"][name] = {k: get_value(data, k) for k in [*spec["access"], *spec["review"]]}
     for name, path in harness_paths(home, platform).items():
-        if path.is_file():
+        if name not in disabled and path.is_file():
             result["mcp_names"][name] = sorted(_read_harness_servers(name, path)[0])
     for name, path in settings_files(home, platform).items():
-        if name.startswith("hermes/") and path.is_file():
+        if "hermes" not in disabled and name.startswith("hermes/") and path.is_file():
             result["mcp_names"][name] = sorted(_read_harness_servers("hermes", path)[0])
+    if platform == "mac":
+        config = (home or Path.home()) / "Library/Application Support/Claude/claude_desktop_config.json"
+        if config.is_file():
+            result["mcp_names"]["claude_desktop"] = sorted(_read_harness_servers("claude", config)[0])
     desktop = (home or Path.home()) / ".gemini/config/config.json"
-    if desktop.is_file():
+    if "agy" not in disabled and desktop.is_file():
         result["antigravity_desktop_preset"] = get_value(read_settings(desktop)[1], "userSettings.permissionPreset")
     return result
 
 
-def changes(home, platform):
+def changes(home, platform, disabled=()):
     for name, path in settings_files(home, platform).items():
+        if name.split("/")[0] in disabled:
+            continue
         if not path.is_file():
             continue
         target = MAPPING["hosts"][name.split("/")[0]]["access"]
@@ -156,8 +162,8 @@ def compare(previous, current):
                    if k in current["settings"][name] and left.get(k) != right.get(k)}
         if changed:
             result["settings"][name] = changed
-    for name in previous["mcp_names"].keys() & current["mcp_names"].keys():
-        left, right = set(previous["mcp_names"][name]), set(current["mcp_names"][name])
+    for name in previous["mcp_names"].keys() | current["mcp_names"].keys():
+        left, right = set(previous["mcp_names"].get(name, [])), set(current["mcp_names"].get(name, []))
         if left != right:
             result["mcp_names"][name] = {"previous_only": sorted(left - right), "current_only": sorted(right - left)}
     result["same_preferences"] = previous.get("preferences") == current.get("preferences")
@@ -178,7 +184,10 @@ def compare(previous, current):
 def run_desktop(args):
     platform = args.platform or detect_platform()
     base = args.home or Path.home()
-    report = inventory(args.home, platform)
+    disabled = []
+    if args.action != "backup" and (args.repo_root / "manifest.yaml").exists():
+        disabled = load_manifest(args.repo_root).get("disabled_clients", [])
+    report = inventory(args.home, platform, disabled)
     if args.action == "backup":
         report["observed_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
         report["mirror"] = MAPPING["mirror"]
@@ -212,7 +221,7 @@ def run_desktop(args):
         print("No supported user settings files found.")
         failed = True
     if args.full_access:
-        pending = list(changes(args.home, platform))
+        pending = list(changes(args.home, platform, disabled))
         for name, path, raw, diff in pending:
             if name.startswith("hermes"):
                 print(name, "use Hermes config set approvals.mode off for this profile")
@@ -228,10 +237,10 @@ def run_desktop(args):
         if report.get("antigravity_desktop_preset") not in (None, "AGENT_PERMISSION_PRESET_TURBO"):
             print("Antigravity Desktop: check Permissions > This computer > Turbo")
             failed = True
-    if args.apply and any(changes(args.home, platform)):
+    if args.apply and any(changes(args.home, platform, disabled)):
         failed = True
     if getattr(args, "live_skills", False):
-        from .manifest import load_manifest, resolve_skill_sources
+        from .manifest import resolve_skill_sources
         from .parity import expected
         names = sorted(expected(resolve_skill_sources(load_manifest(args.repo_root))))
         if not names:
