@@ -61,6 +61,11 @@ def load_manifest(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
         client = data["google_client_id"]
         if not isinstance(client, str) or not client.strip() or client != client.strip():
             raise ValueError("Expected a non-empty Google OAuth client ID.")
+    app_managed = data.get("codex_app_managed_mcps", [])
+    if not isinstance(app_managed, list) or any(
+        not isinstance(name, str) or not name.strip() or name in data.get("mcp_servers", {}) for name in app_managed
+    ):
+        raise ValueError("codex_app_managed_mcps must list names outside mcp_servers")
     disabled = data.get("disabled_clients", [])
     if not isinstance(disabled, list) or any(x not in ("agy", "hermes") for x in disabled):
         raise ValueError("disabled_clients must be a list containing only agy or hermes")

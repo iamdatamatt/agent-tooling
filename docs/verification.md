@@ -22,6 +22,13 @@ first inventory page. A partial page fails verification. Claude's text output
 can vary by version, language and workspace trust. Unknown states remain
 unverified. Do not change trust just to make a check pass.
 
+X Docs uses the shared `x-docs` HTTP registration. Codex's `node_repl`
+is listed under `codex_app_managed_mcps`. Doctor identifies active entries
+by name and excludes them from sharing suggestions in Codex only. This is
+an inventory label, not a trust check. Live inventory can still show them
+as additional registrations. Leave installation, executable paths and
+environment to the app. Their absence does not count as drift.
+
 Restart affected clients after config changes. Compare the live session's
 MCP panel with discovery. A session may add native apps, plugins, terminal
 tools and environment servers. A disabled legacy registration can coexist

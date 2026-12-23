@@ -10,7 +10,7 @@ One canonical `manifest.yaml` for shared MCP servers and CLI instructions, synce
 
 ## Layout
 
-- `manifest.yaml` — Canonical shared MCP servers (`playwright`, `playwright-chrome`, `google_data`, `google_workspace`, `bing_webmaster`, `openseo`, `maps_code_assist`, `sonos`, `craft`) and CLI presence/auth conventions (`cf`, `gh`, `gcloud`, `rg`). Harness-specific skills and plugins are intentionally excluded.
+- `manifest.yaml` — Canonical shared MCP servers (`playwright`, `playwright-chrome`, `google_data`, `google_workspace`, `bing_webmaster`, `openseo`, `maps_code_assist`, `sonos`, `craft`, `x-docs`) and CLI presence/auth conventions (`cf`, `gh`, `gcloud`, `rg`). Harness-specific skills and plugins are intentionally excluded.
 - `manifest.local.yaml.example` — Template for personal/machine-only MCP servers and local `skill_sources` (copy to `manifest.local.yaml`, gitignored).
 - `visual/` — Pinned Playwright dependencies for isolated Chromium, selected Chrome tabs and recorded walkthroughs. See [browser setup and access](docs/browsers.md).
 - `servers/` — Google Analytics, Search Console and Bing are read-only. The Workspace proxy can also send mail and change files or calendars with the appropriate OAuth grants. Writes require an explicit account.

@@ -289,8 +289,12 @@ def run_doctor(
                     issues.append(f"{h_name}: duplicate {mcp_name} via {', '.join(duplicates)}")
         extras = servers.keys() - matched_keys - mcps.keys()
         active = sorted(k for k in extras if servers[k].get("enabled") is not False and not servers[k].get("disabled"))
-        if active:
-            infos.append(f"{h_name}: review local MCPs for sharing or retirement: {', '.join(active)}")
+        app_managed = set(active).intersection(manifest.get("codex_app_managed_mcps", [])) if kind == "codex" else set()
+        if app_managed:
+            infos.append(f"{h_name}: app-managed MCPs excluded from sync: {', '.join(sorted(app_managed))}")
+        review = sorted(set(active) - app_managed)
+        if review:
+            infos.append(f"{h_name}: review local MCPs for sharing or retirement: {', '.join(review)}")
         if verbose and extras - set(active):
             infos.append(f"{h_name}: disabled local MCPs: {', '.join(sorted(extras - set(active)))}")
 
