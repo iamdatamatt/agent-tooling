@@ -59,7 +59,8 @@ class GoogleWorkspaceMcpTests(unittest.TestCase):
         self.assertEqual(gws._parse_mcp_response(sse_resp)["result"], {"threads": [1]})
 
     def test_fanout_search_tags_both_accounts_and_survives_partial_error(self) -> None:
-        def fake_rpc(service, account, method, params=None):
+        def fake_rpc(service, account, method, params=None, *, base):
+            self.assertEqual(base, self.tok_dir.resolve())
             if account == "personal":
                 return {"content": [{"type": "text", "text": "found in personal"}]}
             raise RuntimeError("HTTP 403 insufficient scope")
@@ -79,7 +80,8 @@ class GoogleWorkspaceMcpTests(unittest.TestCase):
     def test_fallback_read_tries_second_account_on_not_found(self) -> None:
         calls = []
 
-        def fake_rpc(service, account, method, params=None):
+        def fake_rpc(service, account, method, params=None, *, base):
+            self.assertEqual(base, self.tok_dir.resolve())
             calls.append(account)
             if account == "personal":
                 raise RuntimeError("Google MCP HTTP 404 (gmail/personal): Not Found")
@@ -95,7 +97,8 @@ class GoogleWorkspaceMcpTests(unittest.TestCase):
         self.assertEqual(data["accounts_checked"], ["personal", "workspace"])
 
     def test_fallback_reports_not_found_only_after_checking_all(self) -> None:
-        def fake_rpc(service, account, method, params=None):
+        def fake_rpc(service, account, method, params=None, *, base):
+            self.assertEqual(base, self.tok_dir.resolve())
             return {"isError": True, "content": [{"type": "text", "text": "Entity was not found"}]}
 
         with patch.object(gws, "_rpc_call", side_effect=fake_rpc):
@@ -115,7 +118,9 @@ class GoogleWorkspaceMcpTests(unittest.TestCase):
             raw = gws.workspace_call("gmail", "create_draft", '{}', account="workspace")
         data = json.loads(raw)
         self.assertEqual(data["account"], "workspace")
-        mock_rpc.assert_called_once_with("gmail", "workspace", "tools/call", {"name": "create_draft", "arguments": {}})
+        mock_rpc.assert_called_once_with(
+            "gmail", "workspace", "tools/call", {"name": "create_draft", "arguments": {}}, base=self.tok_dir.resolve(),
+        )
 
     def test_rpc_call_redacts_token_on_http_error(self) -> None:
         secret_tok = "ya29.SUPER_SECRET_ACCESS_TOKEN"
