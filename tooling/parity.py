@@ -190,13 +190,28 @@ def probe(command, requests, home, timeout=35):
                     proc.kill()
         else:
             import signal
-            # Always address the original session, including orphaned children.
+            def signal_group(sig):
+                try:
+                    os.killpg(proc.pid, sig)
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    # macOS can report EPERM for a group with only a zombie.
+                    # Never swallow a failure to stop a live client.
+                    proc.wait(timeout=0.2)
+                    worker.join(timeout=0.2)
+                    if worker.is_alive():
+                        raise
+
+            signal_group(signal.SIGTERM)
+            worker.join(timeout=0.2)
             try:
-                os.killpg(proc.pid, signal.SIGTERM)
-                worker.join(timeout=0.2)
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
+                proc.wait(timeout=0.2)
+            except subprocess.TimeoutExpired:
                 pass
+            # An orphan can hold the pipe even after its parent was reaped.
+            if proc.returncode is None or worker.is_alive():
+                signal_group(signal.SIGKILL)
         proc.wait(timeout=2)
         worker.join(timeout=0.2)
 

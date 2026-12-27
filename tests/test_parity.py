@@ -73,6 +73,14 @@ class Parity(unittest.TestCase):
                               self.home, timeout=5)
         self.assertEqual(result, {"ok": 1})
 
+    @unittest.skipIf(os.name == "nt", "POSIX process groups")
+    def test_probe_reaps_exited_client_when_group_is_already_gone(self):
+        command = [sys.executable, "-c", "input(); print('{}', flush=True)"]
+        with patch("tooling.parity.os.killpg", side_effect=PermissionError) as signal_group:
+            reply = parity.probe(command, [({}, lambda r: True)], self.home, timeout=5)
+        self.assertEqual(reply, {})
+        self.assertEqual(signal_group.call_count, 1)
+
     def test_reactivation_and_shadowing(self):
         path = self.home / ".claude/settings.json"
         path.parent.mkdir()
