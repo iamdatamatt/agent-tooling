@@ -40,7 +40,7 @@ This is optional. Use a dedicated, minimally privileged Chrome profile. A token 
 2. From Windows PowerShell run `.\\visual\\setup-auto.ps1`. From WSL run `powershell.exe -NoProfile -STA -File "$(wslpath -w "$PWD/visual/setup-auto.ps1")"`. The owner enters the extension token directly in the local masked dialog. Keep it out of chat, client configs, command arguments, plans, logs and Git. The Windows account protects the saved value at `%LOCALAPPDATA%\\VisualReview\\extension.dpapi`. WSL and Windows share it. Processes running as that user can decrypt it. Playwright itself passes the credential in a transient local Chrome launch URL. Avoid process tracing and debug logs. Clear sensitive clipboard history after pasting.
 3. Check `node visual/auto-env.cjs --status` on Windows or `node.exe visual/auto-env.cjs --status` in WSL. This checks local configuration, an open Chrome process and credential availability. Test real access separately with the loopback lab. A changed profile, expired sign-in or rotated token may require owner attention.
 4. Run `python -m tooling.visual "$plan" --out "$private_root/new-tab" --chrome --auto`. The recorder requires exactly one fresh blank tab, navigates to the approved URL and closes that tab on exit. It never resumes existing tab groups. Use `--chrome` alone for an owner-selected tab matching the plan's exact URL. Disconnect MCP from that tab first.
-5. For interactive automatic access add this entry under `mcp_servers` in gitignored `manifest.local.yaml`, preview sync, apply and restart the client. Check that only a fresh blank tab is attached. Navigate that tab between approved views. Close only tabs created for the review and disconnect. Remove the override and review `sync --prune` to retire the server. Rotate the token in Manage clients and remove the saved credential to revoke automatic access.
+5. For interactive automatic access add this entry under `mcp_servers` in gitignored `manifest.local.yaml`, preview sync, apply and restart the client. Check that only a fresh blank tab is attached. Navigate that tab between approved views. Close only tabs created for the review and disconnect.
 
 ```yaml
 mcp_servers:
@@ -51,6 +51,10 @@ mcp_servers:
     args: ["--mcp", "chrome", "--auto"]
     enabled: true
 ```
+
+### Revoke automatic access
+
+Follow [Restore manual Chrome approval](../docs/browsers.md#restore-manual-chrome-approval) to remove the automatic MCP registration from each client. To revoke the credential itself, disconnect automatic clients and rotate the token in the extension's **Manage clients** page. Remove the saved `%LOCALAPPDATA%\VisualReview\extension.dpapi` file from the Windows account. Windows and WSL share this file. Run the status check from step 3 and confirm it reports automatic Chrome unavailable.
 
 ## Plans and evidence
 
@@ -83,6 +87,8 @@ Both lists default to empty. Automatic Chrome requires each origin in the local 
 
 Compare `dependencies` in the report or viewer with the expected loads. Rows group requests by browser resource type and source, with fetch and XHR grouped together. `site` is the page origin, `asset-1` and `data-1` refer to positions in the respective plan lists, and `other` is outside the relevant list. No URLs or bodies are stored in that table. Counts overlap. A blocked request can also fail, and a response can be an HTTP error. A missing row means no request of that kind was observed. Check actual content, including labels, pins and backgrounds. Investigate an absent layer or fallback even if requests succeeded. Report blocked or unobserved dependencies separately from defects.
 
+For a `warm` run, the top-level dependency and error counts describe the recorded reload. The first visit has separate counts in `report.priming`. A request that starts during priming stays there even if it finishes during the reload. Both visits use the same network restrictions.
+
 ## Boundaries and cleanup
 
 For verified synthetic fixtures only, an isolated plan may set `"fixtureReadPaths":["/api/report/search"]` to allow an exact same-origin read-only POST path for fetch and XHR. Verify the server and handlers first. This requires an explicit port on 127.0.0.1 and a document response marked `X-Audit-Fixture: synthetic`. Queries are allowed on these resource requests. No credentials, real data or production bindings may be present. The header alone cannot establish isolation.
@@ -90,6 +96,8 @@ For verified synthetic fixtures only, an isolated plan may set `"fixtureReadPath
 Otherwise the recorder restricts intercepted requests to read methods, same-origin resources and explicitly reviewed `assetOrigins` and `dataOrigins`. In automatic mode these additional origins must also appear on the local allowlist. Isolated runs block service workers, intercepted subframe loads, WebSockets and cross-origin navigation including redirected requests. A blocked dependency may change what is rendered.
 
 The controls reduce accidental access. They cannot enforce read-only behavior on arbitrary sites. Signed-in Chrome routing may miss redirects, service workers, popups or sockets. A sign-in screen may appear before detection. Use only preverified journeys. Stop on identity prompts, unexpected changes or sensitive data. Never rely on these filters alone to isolate prohibited systems. MCP has broader permissions than the recorder.
+
+In attached Chrome, the recorder checks for visible password and one-time-code fields before each action, at checkpoints and before completion. A detected prompt stops the run and discards the captured media. Brief prompts can still fall between checks. An unexpected same-document route stops observation and leaves a manually selected tab open.
 
 Keep all files outside repositories and synced storage. Delete unnecessary media after inspection. Reports mark a default seven-day expiry. To preview expired runs under a dedicated private parent use `node visual/prune.mjs "$private_root"`. Add `--apply` to delete recognized expired captures and rerun to verify. This command does not run on a timer. Check interrupted or mixed directories manually. If cleanup cannot be ensured, remove the review's private files immediately. Local deletion does not remove model inputs or transcripts.
 

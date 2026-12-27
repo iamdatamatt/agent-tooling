@@ -49,7 +49,16 @@ Windows, macOS and Linux use local Node. WSL invokes Windows Node for Chrome ses
 
 On Windows and WSL, the owner can opt in to automatic approval for a trusted client. Follow [local automatic Chrome setup](../visual/README.md) before using `--chrome --auto` for a recording or `--mcp chrome --auto` for an MCP server. Keep any MCP override in the gitignored `manifest.local.yaml`. Never put tokens in arguments, plans or client configuration.
 
-Automatic access allows the client to open new tabs in the signed-in profile without an approval prompt. Limit reviews to approved sites and trusted clients. Only close tabs created for the review, then disconnect. MCP leaves tabs open to protect any user tabs added during the session. Remove the local override, sync again and restart the client to restore manual approval.
+Automatic access allows the client to open new tabs in the signed-in profile without an approval prompt. Limit reviews to approved sites and trusted clients. Only close tabs created for the review, then disconnect. MCP leaves tabs open to protect any user tabs added during the session.
+
+### Restore manual Chrome approval
+
+Ordinary sync leaves a separately registered automatic server in place. Repeat these steps for every Windows or WSL checkout and client profile where you enabled it.
+
+1. Disconnect the automatic client in the extension's **Manage clients** page. Remove the `playwright-chrome-auto` override from `manifest.local.yaml`. Keep the manual `playwright-chrome` entry free of `--auto`.
+2. Run `python -m tooling sync --prune` and review **all** proposed changes, including unrelated removals. If the preview matches your intent, run `python -m tooling sync --prune --apply`.
+3. Check each client's MCP settings. Sync preserves local or modified entries, and Hermes may disable a registration. Back up and manually remove any remaining automatic entry, including aliases with `--mcp chrome --auto`. Restart each client and verify that only the manual Chrome server is available and that connecting requires approval.
+4. To revoke automatic access for the recorder and other clients too, follow the [credential revocation steps](../visual/README.md#revoke-automatic-access).
 
 ## Artifacts and exclusions
 
