@@ -17,6 +17,11 @@ One canonical `manifest.yaml` for shared MCP servers and CLI instructions, synce
 - `tooling/` — `bootstrap`, `sync`, `doctor`, `auth`, and `hooks` commands.
 - `docs/` — New-machine setup and onboarding guides.
 
+For skill sources at `plugins/<name>/skills`, doctor checks incoming commits
+and uncommitted changes across the whole plugin, including scripts and
+templates. Use `doctor --verbose` to see the full repository status too.
+Agent tooling and other skill source layouts keep repository-wide checks.
+
 ## Quick start (new machine: macOS, Linux, WSL, or Windows)
 
 Requires Python 3.11+ (uses `tomllib` and `mcp>=2`). The browser servers also need Node.js 22+ and npm. For WSL, install Node in Linux and Windows. See [browser setup](docs/browsers.md) to opt out or connect an existing Chrome tab.

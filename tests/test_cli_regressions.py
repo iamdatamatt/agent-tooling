@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tooling.__main__ import main
-from tooling.doctor import _git_behind_count, run_doctor
+from tooling.doctor import _git_behind_count, _skill_git_scope, run_doctor
 from tooling.hooks import _claude_hook_command, _legacy_commands, run_hooks
 from tooling.manifest import REPO_ROOT, load_manifest, resolve_mcps, venv_python
 
@@ -176,6 +176,48 @@ class CliRegressionTests(unittest.TestCase):
                 self.assertIn(name, message)
                 self.assertIn("agy: missing fixture", message)
                 self.assertNotIn("fixture-marker", message)
+
+    def test_plugin_drift_ignores_unrelated_commits_and_local_files(self) -> None:
+        def git(*args):
+            subprocess.run(
+                ["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.org",
+                 "-c", "commit.gpgsign=false", *args],
+                cwd=self.repo, check=True, capture_output=True,
+            )
+
+        plugin = self.repo / "plugins/example"
+        skills = plugin / "skills"
+        skills.mkdir(parents=True)
+        scope = _skill_git_scope(self.repo, skills)
+        self.assertEqual(scope, "plugins/example")
+        self.assertIsNone(_skill_git_scope(plugin, skills))
+        self.assertIsNone(_skill_git_scope(self.repo, self.repo / "skills"))
+        git("init", "-b", "main")
+        git("commit", "--allow-empty", "-m", "base")
+        git("branch", "installed")
+        git("remote", "add", "origin", ".")
+        unrelated = self.repo / "other.txt"
+        unrelated.write_text("remote")
+        git("add", ".")
+        git("commit", "-m", "unrelated")
+        git("checkout", "installed")
+        git("branch", "--set-upstream-to=main")
+        unrelated.write_text("local")
+        cache = self.home / "cache"
+        infos = []
+        self.assertEqual(_git_behind_count(self.repo, cache, scope=scope, infos=infos), (False, 0, ""))
+        self.assertIn("full repo: 1 behind upstream, uncommitted changes", infos[0])
+        self.assertEqual(_git_behind_count(self.repo, cache), (True, 1, ""))
+
+        unrelated.unlink()
+        git("checkout", "main")
+        (plugin / "shared.js").write_text("script")
+        git("add", ".")
+        git("commit", "-m", "plugin change outside skills")
+        git("checkout", "installed")
+        skills.mkdir(parents=True, exist_ok=True)
+        (skills / "local.md").write_text("local")
+        self.assertEqual(_git_behind_count(self.repo, cache, scope=scope), (True, 1, ""))
 
     def test_git_fetch_retries_failure_then_caches_success(self) -> None:
         (self.repo / ".git").mkdir()
