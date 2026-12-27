@@ -131,6 +131,9 @@ class DesktopTests(unittest.TestCase):
         source.write_text("raise RuntimeError()\nDEFAULT_CONFIG: dict = {'approvals': build()}\n")
         hermes.write_text("approvals:\n  mode: manual\n")
         self.assertTrue(hermes_options(hermes)["options"]["approvals"]["configured"])
-        result = self.cli("sync", "--full-access", "--platform", "linux")
-        self.assertEqual(result, 1)
-        self.assertIn("manual", hermes.read_text())
+        original = hermes.read_bytes()
+        for flags in ((), ("--apply",)):
+            with self.subTest(flags=flags):
+                result = self.cli("sync", "--full-access", "--platform", "linux", *flags)
+                self.assertEqual(result, 1)
+                self.assertEqual(hermes.read_bytes(), original)

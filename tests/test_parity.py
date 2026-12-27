@@ -54,9 +54,14 @@ class Parity(unittest.TestCase):
         self.assertEqual(len(issues), 3)
 
     def test_live_flags_missing_duplicate_and_unavailable(self):
-        for response in [[], ["shared", "plugin:shared"], OSError("offline")]:
-            with patch.object(parity, "discover", side_effect=[response]):
-                self.assertEqual(len(parity.check_live(self.cfg, self.sources, self.home)), 1)
+        for response, expected in [
+            (["shared"], []),
+            ([], ["codex: missing shared"]),
+            (["shared", "plugin:shared"], ["codex: duplicate commands shared"]),
+            (OSError("offline"), ["codex: discovery unavailable (OSError)"]),
+        ]:
+            with self.subTest(response=response), patch.object(parity, "discover", side_effect=[response]):
+                self.assertEqual(parity.check_live(self.cfg, self.sources, self.home), expected)
 
     def test_nested_source_validation(self):
         spec = self.home / "skills.yaml"

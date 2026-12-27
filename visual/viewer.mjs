@@ -10,6 +10,7 @@ export function viewer(r) {
     shots: r.screenshots,
     summary: r.summary,
     gaps: {
+      frameGaps: r.frameGaps,
       readyState: r.metrics.readyState,
       fonts: r.metrics.fonts,
       pendingImages: r.metrics.pendingImages,
@@ -63,7 +64,11 @@ byId('metrics').textContent=JSON.stringify({summary:data.summary,gaps:data.gaps}
 for(const e of data.timeline){
   const b=document.createElement('button');
   b.textContent=e.ms+' ms · '+(e.type||e.kind)+(e.duration?' ('+e.duration+' ms)':'');
-  b.onclick=()=>{const i=data.frames.findIndex(f=>f.ms>=e.ms);show(i<0?scrub.max:i)};
+  b.onclick=()=>{
+    const i=data.frames.findIndex(f=>f.ms>=e.ms);
+    show(i<0?scrub.max:i);
+    if(i<0) byId('clock').textContent+=' · No frame at or after '+e.ms+' ms. Showing the last earlier frame.';
+  };
   byId('events').append(b);
 }
 for(const shot of data.shots){

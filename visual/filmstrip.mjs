@@ -27,6 +27,7 @@ export function filmstrip(root, frames, events) {
   const picks = new Set([0, frames.length - 1]);
   const candidates = new Set(picks);
   for (const e of events) {
+    if (candidates.size >= 24) break;
     if (
       ![
         'gap',

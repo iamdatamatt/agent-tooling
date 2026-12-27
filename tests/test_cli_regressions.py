@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from tooling.__main__ import main
 from tooling.doctor import _git_behind_count, _skill_git_scope, run_doctor
-from tooling.hooks import _claude_hook_command, _legacy_commands, run_hooks
+from tooling.hooks import _claude_hook_command, _shell_path, run_hooks
 from tooling.manifest import REPO_ROOT, load_manifest, resolve_mcps, venv_python
 
 
@@ -117,9 +117,22 @@ class CliRegressionTests(unittest.TestCase):
         settings.parent.mkdir()
         for plat in ("linux", "win"):
             current = _claude_hook_command(self.repo, plat)
-            legacy = _legacy_commands(self.repo, plat)
+            # Preserve historical formats even if the production matcher drops one.
+            py = venv_python(self.repo, plat)
+            legacy = [f'"{py}" -m tooling doctor --quiet']
+            if plat == "win":
+                legacy.extend([
+                    f'"{py}" -c "import sys; sys.path.insert(0, {self.repo.as_posix()!r}); '
+                    'from tooling.__main__ import main; raise SystemExit(main())" doctor --quiet',
+                    f'"{py}" -I -c "import sys; sys.path.insert(0, sys.argv.pop(1)); '
+                    f'from tooling.__main__ import main; raise SystemExit(main())" "{self.repo}" doctor --quiet',
+                ])
+            else:
+                legacy.extend([
+                    f'PYTHONPATH="{self.repo}" "{py}" -m tooling doctor --quiet',
+                    f'PYTHONPATH={_shell_path(self.repo)} {_shell_path(py)} -P -m tooling doctor --quiet',
+                ])
             self.assertNotIn(current, legacy)
-            self.assertIn(f'"{venv_python(self.repo, plat)}" -m tooling doctor --quiet', legacy)
             for command in legacy:
                 for action, expected in (("install", [current]), ("uninstall", [])):
                     with self.subTest(plat=plat, command=command, action=action), redirect_stdout(StringIO()):

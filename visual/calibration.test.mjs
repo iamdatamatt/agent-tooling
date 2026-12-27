@@ -1,4 +1,5 @@
 import test from 'node:test';
+import jpeg from 'jpeg-js';
 import assert from 'node:assert/strict';
 import {
   mkdtempSync,
@@ -15,6 +16,8 @@ import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
 import { validate, createRoot } from './plan.mjs';
 import { summarize } from './metrics.mjs';
+import { viewer } from './viewer.mjs';
+import { filmstrip } from './filmstrip.mjs';
 import { startLab } from './fixtures/demo.mjs';
 import {
   emulate,
@@ -156,6 +159,49 @@ test('captures load, font swap, motion, layout shifts and scroll, then plays the
     return v.duration;
   });
   assert.ok(duration > 1);
+
+  const last = r.frames.at(-1).ms;
+  const tail = last + 500;
+  const html = viewer({
+    ...r,
+    actions: [{ type: 'tail', ms: tail }],
+    frameGaps: [{ startMs: last, endMs: tail }],
+  });
+  const tailPage = join(out, 'tail.html');
+  writeFileSync(tailPage, html);
+  await p.goto(pathToFileURL(tailPage).href);
+  await p.getByRole('button', { name: tail + ' ms · tail' }).click();
+  assert.match(await p.locator('#clock').innerText(), /No frame at or after/);
+  assert.match(await p.locator('#metrics').innerText(), /frameGaps/);
+  await p.locator('#prev').click();
+  assert.doesNotMatch(await p.locator('#clock').innerText(), /No frame/);
+});
+
+test('filmstrip stops searching events at capacity and keeps journey samples', (t) => {
+  const out = scratch(t);
+  createRoot(out);
+  const file = 'sample.jpg';
+  const image = { width: 1, height: 1, data: Buffer.alloc(4) };
+  writeFileSync(join(out, file), jpeg.encode(image).data);
+  const frames = Array.from({ length: 60 }, (_, ms) => ({
+    file, ms, width: 1, height: 1,
+  }));
+  // The two endpoints and eleven disjoint pairs fill the event budget.
+  const events = Array.from({ length: 11 }, (_, i) => ({
+    kind: 'action', ms: i * 2 + 2,
+  }));
+  const baseline = filmstrip(out, frames, events);
+  let extraReads = 0;
+  const later = {
+    kind: 'action',
+    get ms() {
+      extraReads++;
+      return 50;
+    },
+  };
+  assert.ok(baseline.some((pick) => pick.ms > 22 && pick.ms < 59));
+  assert.deepEqual(filmstrip(out, frames, [...events, later]), baseline);
+  assert.equal(extraReads, 0);
 });
 test('size and preferences apply to an open tab, and a mismatch stops the run', async (t) => {
   const { url, server } = await startLab();

@@ -85,7 +85,7 @@ Run the bootstrap script after pulling updates to install required packages. Pre
 
 An explicit `--home` selects the target profile even when harness-specific configuration directories are exported. The option works before or after the subcommand. Google login files use `GOOGLE_TOKEN_DIR` from the process environment, then the repository's local `.env`, then the default per-user directory. Relative token directories resolve from the repository root. Keep login files outside shared directories.
 
-Rolling reports count both endpoints. A 28-day request covers 28 dates. For more results, pass `nextPageToken` as `page_token` to `ga4_list_properties` (or `--page-token` to the properties CLI), and `nextCursor` as `cursor` to `workspace_list_tools`. Workspace reads that fail on one or more accounts without a successful match return `status: "incomplete"` and `found: null` unless every account confirms absence.
+Rolling reports count both endpoints. A 28-day request covers 28 dates. For more results, pass `nextPageToken` as `page_token` to `ga4_list_properties` (or `--page-token` to the properties CLI), and `nextCursor` as `cursor` to `workspace_list_tools`. Workspace fallback reads return `status: "incomplete"` and `found: null` when an account fails and none succeeds, unless all report absence. For fan-out reads, check each entry in `results` for `ok` and its result or error. Named-account calls return the service result directly in `result` or raise a request error.
 
 ### Private writing preferences
 
@@ -124,7 +124,9 @@ Hermes profile tools are unchanged unless explicitly selected for sync. Reapply 
 Each distinct applied version is backed up as plain YAML in
 `~/.config/agent-tooling/backups/`. Restore by copying a snapshot to the private
 file and previewing sync again. Keep these backups and harness files private.
-Use `--skip-instructions` for MCP-only work. Doctor reports instruction drift.
+Use `--skip-instructions` to leave guidance files alone. Sync still processes
+skill links, Hermes skill directories and configured plugin rules. Review
+the preview before applying it. Doctor reports instruction drift.
 
 For desktop fields, run `python -m tooling instructions show skydive` or
 `python -m tooling instructions copy skydive` and paste into Skydive custom
