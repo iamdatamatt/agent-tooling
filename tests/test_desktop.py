@@ -103,6 +103,39 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(diff["desktop"]["app"]["General"], ["flag"])
         self.assertNotIn("private", str(diff))
 
+    def test_compare_reports_permission_guidance_and_missing_observations(self):
+        before = {"settings": {}, "mcp_names": {}, "antigravity_desktop_preset": "one",
+                  "desktop": {"Claude": {"status": "inspected", "guidance_matches": True,
+                                         "panels": {"General": {"item": True}}}, "Other": {}}}
+        after = {"settings": {}, "mcp_names": {}, "antigravity_desktop_preset": "two",
+                 "desktop": {"Claude": {"status": "inspected", "guidance_matches": False,
+                                        "guidance": "private", "panels": {"General": None}}}}
+        result = compare(before, after)
+        self.assertEqual(set(result["changed"]), {"antigravity_desktop_preset", "Claude.guidance_matches"})
+        self.assertEqual(result["availability"], {"Claude.General": "only in previous", "Other": "only in previous"})
+        self.assertNotIn("private", str(result))
+        after["desktop"]["Claude"] = {"status": "open Settings to inspect"}
+        result = compare(before, after)
+        self.assertIn("Claude.status", result["changed"])
+        self.assertEqual(result["availability"]["Claude.guidance_matches"], "only in previous")
+
+    def test_skill_checker_only_requests_enabled_clients(self):
+        from argparse import Namespace
+        from tooling.desktop import run_desktop
+
+        args = Namespace(action="doctor", home=self.home, platform="win", repo_root=self.root,
+                         full_access=False, apply=False, live_skills=True, live=False)
+        skill = self.root / "source/example"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").touch()
+        for disabled, clients in [([], ["chatgpt", "agy"]), (["agy"], ["chatgpt"])]:
+            (self.root / "manifest.yaml").write_text(yaml.safe_dump({
+                "disabled_clients": disabled, "skill_sources": {"example": {"path": str(skill.parent)}}}))
+            with patch("tooling.desktop.run_live") as live:
+                live.return_value.returncode = 0
+                self.assertEqual(run_desktop(args), 0)
+                live.assert_called_once_with(self.root, "check-skills.ps1", {"skills": ["example"], "clients": clients})
+
     def test_no_concurrent_overwrite(self):
         original = self.claude.read_bytes()
         self.claude.write_text("{}")
@@ -131,6 +164,9 @@ class DesktopTests(unittest.TestCase):
         source.write_text("raise RuntimeError()\nDEFAULT_CONFIG: dict = {'approvals': build()}\n")
         hermes.write_text("approvals:\n  mode: manual\n")
         self.assertTrue(hermes_options(hermes)["options"]["approvals"]["configured"])
-        result = self.cli("sync", "--full-access", "--platform", "linux")
-        self.assertEqual(result, 1)
-        self.assertIn("manual", hermes.read_text())
+        original = hermes.read_bytes()
+        for flags in ((), ("--apply",)):
+            with self.subTest(flags=flags):
+                result = self.cli("sync", "--full-access", "--platform", "linux", *flags)
+                self.assertEqual(result, 1)
+                self.assertEqual(hermes.read_bytes(), original)

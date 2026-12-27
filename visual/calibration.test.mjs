@@ -1,7 +1,9 @@
 import test from 'node:test';
+import jpeg from 'jpeg-js';
 import assert from 'node:assert/strict';
-import {
+import fs, {
   mkdtempSync,
+  readdirSync,
   rmSync,
   writeFileSync,
   readFileSync,
@@ -15,6 +17,8 @@ import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
 import { validate, createRoot } from './plan.mjs';
 import { summarize } from './metrics.mjs';
+import { viewer } from './viewer.mjs';
+import { filmstrip } from './filmstrip.mjs';
 import { startLab } from './fixtures/demo.mjs';
 import {
   emulate,
@@ -156,6 +160,49 @@ test('captures load, font swap, motion, layout shifts and scroll, then plays the
     return v.duration;
   });
   assert.ok(duration > 1);
+
+  const last = r.frames.at(-1).ms;
+  const tail = last + 500;
+  const html = viewer({
+    ...r,
+    actions: [{ type: 'tail', ms: tail }],
+    frameGaps: [{ startMs: last, endMs: tail }],
+  });
+  const tailPage = join(out, 'tail.html');
+  writeFileSync(tailPage, html);
+  await p.goto(pathToFileURL(tailPage).href);
+  await p.getByRole('button', { name: tail + ' ms · tail' }).click();
+  assert.match(await p.locator('#clock').innerText(), /No frame at or after/);
+  assert.match(await p.locator('#metrics').innerText(), /frameGaps/);
+  await p.locator('#prev').click();
+  assert.doesNotMatch(await p.locator('#clock').innerText(), /No frame/);
+});
+
+test('filmstrip stops searching events at capacity and keeps journey samples', (t) => {
+  const out = scratch(t);
+  createRoot(out);
+  const file = 'sample.jpg';
+  const image = { width: 1, height: 1, data: Buffer.alloc(4) };
+  writeFileSync(join(out, file), jpeg.encode(image).data);
+  const frames = Array.from({ length: 60 }, (_, ms) => ({
+    file, ms, width: 1, height: 1,
+  }));
+  // The two endpoints and eleven disjoint pairs fill the event budget.
+  const events = Array.from({ length: 11 }, (_, i) => ({
+    kind: 'action', ms: i * 2 + 2,
+  }));
+  const baseline = filmstrip(out, frames, events);
+  let extraReads = 0;
+  const later = {
+    kind: 'action',
+    get ms() {
+      extraReads++;
+      return 50;
+    },
+  };
+  assert.ok(baseline.some((pick) => pick.ms > 22 && pick.ms < 59));
+  assert.deepEqual(filmstrip(out, frames, [...events, later]), baseline);
+  assert.equal(extraReads, 0);
 });
 test('size and preferences apply to an open tab, and a mismatch stops the run', async (t) => {
   const { url, server } = await startLab();
@@ -208,6 +255,62 @@ test('primed phone honors dark mode and serves a cached resource', async (t) => 
   assert.equal(r.metrics.dark, true);
   assert.equal(r.metrics.reducedMotion, true);
   assert.ok(r.metrics.events.some((e) => e.kind === 'resource' && e.cacheHit));
+});
+test('a warm reload excludes priming requests, failures and blocked traffic', async (t) => {
+  let visits = 0;
+  const server = createServer((req, res) => {
+    if (req.url !== '/') return res.writeHead(503).end();
+    res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
+    res.end(++visits === 1
+      ? `<script>
+          fetch('/error');
+          fetch('/blocked', {method: 'POST'}).catch(() => {});
+          throw new Error('priming only');
+        </script>`
+      : '<p>Reload</p>');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port + '/';
+  // Replay late network events deterministically at the reload boundary.
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  t.mock.method(chromium, 'launch', async () => browser);
+  const open = browser.newPage.bind(browser);
+  t.mock.method(browser, 'newPage', async (options) => {
+    const page = await open(options);
+    const late = { url: () => url + 'late', resourceType: () => 'image' };
+    const cancelled = { url: () => url + 'cancelled', resourceType: () => 'font' };
+    page.once('load', () => {
+      page.emit('request', late);
+      page.emit('request', cancelled);
+    });
+    const reload = page.reload.bind(page);
+    t.mock.method(page, 'reload', (options) => {
+      page.emit('response', { request: () => late, status: () => 503 });
+      page.emit('requestfailed', cancelled);
+      return reload(options);
+    });
+    return page;
+  });
+  const r = await run(
+    { url, warm: true, settleMs: 350, width: 480, height: 320 },
+    scratch(t)
+  );
+  assert.equal(visits, 2);
+  for (const phase of [r.priming, r]) {
+    const doc = phase.dependencies.find((row) => row.kind === 'document');
+    assert.equal(doc.requests, 1);
+    assert.equal(doc.responses, 1);
+  }
+  for (const name of ['httpErrors', 'blocked', 'pageErrors', 'failedRequests']) {
+    assert.ok(r.priming[name] >= 1, name);
+    assert.equal(r[name], 0, name);
+  }
+  assert.equal(r.priming.dependencies.find((row) => row.kind === 'image').httpErrors, 1);
+  assert.equal(r.priming.dependencies.find((row) => row.kind === 'font').failed, 1);
+  assert.ok(!r.dependencies.some((row) => ['fetch/xhr', 'image', 'font'].includes(row.kind)));
 });
 test('blocks a cross-origin redirect before contact, including redirect from a subresource', async (t) => {
   let touched = false;
@@ -327,12 +430,164 @@ test('retention cleanup refuses unmarked, unexpired or mixed directories', (t) =
   assert.equal(prune(root, true), 1);
   assert.equal(prune(root), 0);
 });
-test('automatic access requires a new tab, explicit mode and locally approved origins', async (t) => {
-  const raw = { url: 'https://example.invalid/' };
-  await assert.rejects(run(raw, scratch(t), false, true));
-  await assert.rejects(run({ ...raw, reload: true }, scratch(t), true, true));
-  await assert.rejects(run(raw, scratch(t), true, true));
+test('automatic access requires explicit Chrome mode and forbids reload', async (t) => {
+  const raw = { url: origin };
+  const error = /Automatic mode needs a new tab/;
+  await assert.rejects(run(raw, scratch(t), false, true), error);
+  await assert.rejects(run({ ...raw, reload: true }, scratch(t), true, true), error);
 });
+
+async function mockAutomatic(t, pages) {
+  // Keep the extension, local allowlist and saved credential out of the suite.
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (String(file).endsWith('blocked-origins.txt')) return 'https://blocked.invalid';
+    if (String(file).endsWith('auto-origins.txt')) return origin;
+    return readFileSync(file, ...args);
+  });
+  const automatic = (await import('./auto-env.cjs')).default;
+  const credential = t.mock.method(automatic, 'credential', () => 'synthetic');
+  const version = t.mock.fn(() => 'synthetic');
+  const connect = t.mock.method(chromium, 'connectOverCDP', async () => ({
+    contexts: () => [{ pages: () => pages }],
+    version,
+    close: async () => {},
+  }));
+  return { credential, connect, version };
+}
+
+test('automatic mode rejects unlisted destinations before reading credentials', async (t) => {
+  const { credential, connect } = await mockAutomatic(t, []);
+  const denied = 'https://unlisted.invalid';
+  for (const change of [
+    { url: denied },
+    { assetOrigins: [denied] },
+    { dataOrigins: [denied] },
+  ]) {
+    await assert.rejects(
+      run({ url: origin, ...change }, scratch(t), true, true),
+      /Origin excluded/
+    );
+  }
+  assert.equal(credential.mock.callCount(), 0);
+  assert.equal(connect.mock.callCount(), 0);
+});
+
+test('automatic mode rejects an existing tab or multiple blank tabs', async (t) => {
+  const pages = [];
+  const { connect, version } = await mockAutomatic(t, pages);
+  for (const urls of [[origin + '/'], ['about:blank', 'about:blank']]) {
+    pages.length = 0;
+    for (const url of urls) pages.push({ url: () => url });
+    await assert.rejects(
+      run({ url: origin }, scratch(t), true, true),
+      /Visual review stopped during selected tab check/
+    );
+  }
+  assert.equal(connect.mock.callCount(), 2);
+  assert.equal(version.mock.callCount(), 0);
+});
+
+// Exercise the recorder's manual branch using an isolated loopback page.
+async function manualLab(t) {
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end(`<button onclick="
+      window.observed = Object.keys(window).some(k => k.startsWith('__visual_'));
+      history.pushState(null, '', '/unexpected')
+    ">Go</button>
+      <input type="password" hidden>`);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 480, height: 320 } });
+  const url = 'http://127.0.0.1:' + server.address().port + '/';
+  await page.goto(url);
+  t.mock.method(chromium, 'connectOverCDP', async () => ({
+    contexts: () => browser.contexts(),
+    version: () => browser.version(),
+    close: async () => {}, // Disconnect without closing the owner's page.
+  }));
+  return { page, plan: { url, settleMs: 250 } };
+}
+
+function assertDiscarded(out) {
+  const report = JSON.parse(readFileSync(join(out, 'report.json')));
+  assert.equal(report.complete, false);
+  assert.deepEqual(report.frames, []);
+  assert.deepEqual(report.screenshots, []);
+  assert.deepEqual(readdirSync(join(out, 'frames')), []);
+  assert.deepEqual(readdirSync(join(out, 'screenshots')), []);
+  assert.ok(!fs.existsSync(join(out, 'recording.webm')));
+}
+
+for (const delay of [0, 100]) {
+  test('manual capture stops on a prompt before ' + (delay ? 'completion' : 'an action'), async (t) => {
+    const { page, plan } = await manualLab(t);
+    const screenshot = page.screenshot.bind(page);
+    t.mock.method(page, 'screenshot', async (options) => {
+      const png = await screenshot(options);
+      await page.evaluate((ms) => {
+        const show = () => { document.querySelector('input').hidden = false; };
+        if (ms) setTimeout(show, ms);
+        else show();
+      }, delay);
+      return png;
+    });
+    if (!delay) plan.actions = [{ type: 'key', key: 'Tab' }];
+    const press = t.mock.method(page.keyboard, 'press');
+    const out = scratch(t);
+    await assert.rejects(
+      run(plan, out, true),
+      delay ? /final sampling/ : /action 1/
+    );
+    assert.equal(press.mock.callCount(), 0);
+    assert.equal(await page.locator('input').isVisible(), true);
+    assertDiscarded(out);
+  });
+}
+
+for (const reload of [false, true]) {
+  test('manual SPA rejection detaches the observer, reload=' + reload, async (t) => {
+    const { page, plan } = await manualLab(t);
+    const out = scratch(t);
+    const actions = [{ type: 'click', selector: 'button' }];
+    await assert.rejects(run({ ...plan, reload, actions }, out, true), /action 1/);
+    assert.equal(page.isClosed(), false);
+    assert.equal(page.url(), plan.url + 'unexpected');
+    assert.equal(await page.evaluate(() => window.observed), true);
+    assert.deepEqual(
+      await page.evaluate(() => Object.keys(window).filter((k) => k.startsWith('__visual_'))),
+      []
+    );
+    assertDiscarded(out);
+  });
+}
+
+for (const ext of ['.jpg', '.png']) {
+  test('failed capture deletes a partial ' + ext, async (t) => {
+    const { page, plan } = await manualLab(t);
+    const out = scratch(t);
+    let injected = false;
+    t.mock.method(fs, 'writeFileSync', (file, data, ...args) => {
+      if (String(file).startsWith(out) && String(file).endsWith(ext)) {
+        injected = true;
+        writeFileSync(file, data.subarray(0, 16));
+        throw new Error('Synthetic write failure');
+      }
+      return writeFileSync(file, data, ...args);
+    });
+    await assert.rejects(
+      run(plan, out, true),
+      ext === '.jpg' ? /video finalization/ : /initial snapshot/
+    );
+    assert.equal(injected, true);
+    assert.equal(page.isClosed(), false);
+    assertDiscarded(out);
+  });
+}
 
 test('records reviewed SPA transitions, rejects foreign or ambiguous destinations', async (t) => {
   for (const to of [

@@ -26,9 +26,11 @@ Endpoint selection:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 from typing import Any
 
 import requests
@@ -71,29 +73,49 @@ class ResourceMissing(WorkspaceError):
     """The remote service reported a missing resource."""
 
 
-def discover_accounts() -> list[str]:
-    override = os.environ.get("GOOGLE_ACCOUNTS", "").strip()
-    if override:
-        names = (validate_account(a.strip()) for a in override.split(",") if a.strip())
-        return list(dict.fromkeys(names))
+def _account_base() -> Path:
     try:
-        base = token_base_dir()
-        if not base.exists():
-            return []
-        return [
-            validate_account(p.name)
-            for p in sorted(base.iterdir())
-            if p.is_dir() and (p / "google_token.json").is_file()
-        ]
-    except OSError:
+        return token_base_dir().resolve()
+    except (OSError, RuntimeError, ValueError):
         raise WorkspaceError("Cannot inspect Google accounts.") from None
 
 
-def _configured_accounts() -> list[str]:
-    accounts = discover_accounts()
+def discover_accounts(base: Path | None = None, *, warnings: list[str] | None = None) -> list[str]:
+    override = os.environ.get("GOOGLE_ACCOUNTS", "").strip()
+    if override:
+        override_names = (validate_account(a.strip()) for a in override.split(",") if a.strip())
+        return list(dict.fromkeys(override_names))
+    base = base or _account_base()
+    names = []
+    skipped = 0
+    try:
+        if not base.exists():
+            return []
+        for folder in sorted(base.iterdir()):
+            try:
+                if folder.is_symlink():
+                    skipped += 1
+                elif folder.is_dir() and token_path(folder.name, base=base).is_file():
+                    names.append(folder.name)
+            except (OSError, RuntimeError, ValueError):
+                skipped += 1
+    except OSError:
+        raise WorkspaceError("Cannot inspect Google accounts.") from None
+    if skipped:
+        message = f"Skipped {skipped} invalid or inaccessible Google account {'entry' if skipped == 1 else 'entries'}."
+        if warnings is not None:
+            warnings.append(message)
+        else:
+            logging.getLogger(__name__).warning(message)
+    return names
+
+
+def _configured_accounts() -> tuple[Path, list[str]]:
+    base = _account_base()
+    accounts = discover_accounts(base)
     if not accounts:
         raise WorkspaceError(f"No Google accounts configured. {AUTH_HINT}")
-    return accounts
+    return base, accounts
 
 
 def endpoint_url(service: str, endpoint: str | None = None) -> str:
@@ -110,9 +132,9 @@ def endpoint_url(service: str, endpoint: str | None = None) -> str:
     return f"{SERVICE_HOSTS[svc]}/mcp/{ep}"
 
 
-def _access_token(account: str) -> str:
+def _access_token(account: str, *, base: Path | None = None) -> str:
     try:
-        token = read_credentials(account).token
+        token = read_credentials(account, base=base).token
     except FileNotFoundError:
         raise WorkspaceError(f"Google OAuth token missing. {AUTH_HINT}") from None
     except Exception:
@@ -148,12 +170,32 @@ def _parse_mcp_response(resp: requests.Response, request_id: int = 1) -> dict[st
 
 
 def _missing(error: Any) -> bool:
-    return bool(re.search(r"\b(?:404|not[ _]found|does not exist|no such)\b", json.dumps(error), re.I))
+    """Require a resource error, never a substring in arbitrary RPC metadata."""
+    if not isinstance(error, dict):
+        return False
+    if error.get("code") not in (None, 404) or error.get("status") not in (None, "NOT_FOUND"):
+        return False
+    message = error.get("message")
+    if error.get("isError"):
+        content = error.get("content")
+        if not isinstance(content, list) or len(content) != 1 or not isinstance(content[0], dict):
+            return False
+        message = content[0].get("text")
+        if isinstance(message, str) and message.strip().casefold() in {"not found", "not found.", "not_found"}:
+            return True
+    if not message:
+        return error.get("status") == "NOT_FOUND"
+    return isinstance(message, str) and bool(re.fullmatch(
+        r"(?:requested )?(?:entity|resource|message|file|document|event|item) "
+        r"(?:(?:was |is )?not found|does not exist)\.?", message.strip(), re.I,
+    ))
 
 
-def _rpc_call(service: str, account: str, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+def _rpc_call(
+    service: str, account: str, method: str, params: dict[str, Any] | None = None, *, base: Path | None = None,
+) -> dict[str, Any]:
     url = endpoint_url(service)
-    token = _access_token(account)
+    token = _access_token(account, base=base)
     payload: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": method}
     if params is not None:
         payload["params"] = params
@@ -167,8 +209,8 @@ def _rpc_call(service: str, account: str, method: str, params: dict[str, Any] | 
     except requests.RequestException:
         raise WorkspaceError("Google MCP request failed.") from None
     if resp.status_code >= 400:
-        error = ResourceMissing if resp.status_code == 404 else WorkspaceError
-        raise error(f"Google MCP HTTP {resp.status_code} [REDACTED]")
+        # HTTP status describes the MCP endpoint. The tool may never have run.
+        raise WorkspaceError(f"Google MCP HTTP {resp.status_code} [REDACTED]")
     data = _parse_mcp_response(resp, payload["id"])
     if data.get("error") is not None:
         if _missing(data["error"]):
@@ -204,13 +246,15 @@ def _parse_arguments(arguments_json: str) -> dict[str, Any]:
 
 @mcp.tool()
 def workspace_accounts() -> str:
-    """List configured Google accounts and endpoint settings (never prints tokens)."""
-    accounts = discover_accounts()
+    """List accounts and endpoint settings. Report skipped folders without paths or tokens."""
+    base = _account_base()
+    warnings: list[str] = []
+    accounts = discover_accounts(base, warnings=warnings)
     ep = (os.environ.get("GOOGLE_MCP_ENDPOINT") or "v1self").strip()
     items = []
     try:
         for acct in accounts:
-            items.append({"account": acct, "token_present": token_path(acct).is_file()})
+            items.append({"account": acct, "token_present": token_path(acct, base=base).is_file()})
     except OSError:
         raise WorkspaceError("Cannot inspect Google accounts.") from None
     return json.dumps(
@@ -218,6 +262,7 @@ def workspace_accounts() -> str:
             "endpoint": ep,
             "services": sorted(SERVICE_HOSTS),
             "accounts": items,
+            **({"warnings": warnings} if warnings else {}),
         },
         indent=2,
     )
@@ -226,11 +271,11 @@ def workspace_accounts() -> str:
 @mcp.tool()
 def workspace_list_tools(service: str, account: str = "", cursor: str = "") -> str:
     """List Workspace tools. Pass nextCursor as cursor to retrieve the next page."""
-    accounts = _configured_accounts()
+    base, accounts = _configured_accounts()
     target = account.strip() or accounts[0]
     if target not in accounts:
         raise ValueError("Unknown account. Use workspace_accounts to list configured accounts.")
-    result = _rpc_call(service, target, "tools/list", {"cursor": cursor} if cursor else None)
+    result = _rpc_call(service, target, "tools/list", {"cursor": cursor} if cursor else None, base=base)
     return json.dumps({"service": service, "account": target, "endpoint": endpoint_url(service), "result": result}, indent=2)
 
 
@@ -248,7 +293,7 @@ def workspace_call(
     - Get/read/download tools default to trying accounts in order until a read succeeds.
     - Write/mutating tools REQUIRE an explicit single account name.
     """
-    accounts = _configured_accounts()
+    base, accounts = _configured_accounts()
 
     args = _parse_arguments(arguments_json)
     kind = _classify_tool(tool)
@@ -264,14 +309,14 @@ def workspace_call(
     else:
         if account.strip() not in accounts:
             raise ValueError("Unknown account. Use workspace_accounts to list configured accounts.")
-        result = _rpc_call(service, account.strip(), "tools/call", {"name": tool, "arguments": args})
+        result = _rpc_call(service, account.strip(), "tools/call", {"name": tool, "arguments": args}, base=base)
         return json.dumps({"service": service, "tool": tool, "account": account.strip(), "result": result}, indent=2)
 
     if strategy == "fanout":
         outcomes: list[dict[str, Any]] = []
         with ThreadPoolExecutor(max_workers=len(accounts)) as pool:
             futs = {
-                pool.submit(_rpc_call, service, acct, "tools/call", {"name": tool, "arguments": args}): acct
+                pool.submit(_rpc_call, service, acct, "tools/call", {"name": tool, "arguments": args}, base=base): acct
                 for acct in accounts
             }
             for fut in as_completed(futs):
@@ -301,7 +346,7 @@ def workspace_call(
     all_missing = True
     for index, acct in enumerate(accounts):
         try:
-            res = _rpc_call(service, acct, "tools/call", {"name": tool, "arguments": args})
+            res = _rpc_call(service, acct, "tools/call", {"name": tool, "arguments": args}, base=base)
         except Exception as exc:
             missing = isinstance(exc, ResourceMissing)
             message = str(exc) if isinstance(exc, WorkspaceError) else "Workspace request failed."

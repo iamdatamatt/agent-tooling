@@ -23,8 +23,10 @@ def validate_account(account: str) -> str:
     return account
 
 
-def token_path(account: str) -> Path:
-    base = token_base_dir().resolve()
+def token_path(account: str, *, base: Path | None = None) -> Path:
+    """Use the request's resolved base while rechecking each account path."""
+    if base is None:
+        base = token_base_dir().resolve()
     folder = base / validate_account(account)
     path = folder / "google_token.json"
     if folder.resolve() != folder or path.is_symlink() or (path.exists() and path.stat().st_nlink > 1):
@@ -56,8 +58,8 @@ def save_credentials(account: str, creds: Credentials) -> None:
         _write_credentials(path, creds)
 
 
-def read_credentials(account: str) -> Credentials:
-    path = token_path(account)
+def read_credentials(account: str, *, base: Path | None = None) -> Credentials:
+    path = token_path(account, base=base)
     if not path.is_file():
         raise FileNotFoundError("Google sign-in required.")
     with _account_lock(path):

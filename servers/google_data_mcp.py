@@ -13,9 +13,13 @@ from urllib.parse import quote
 from mcp.server.mcpserver import MCPServer
 
 if __package__:
-    from .google_analytics import list_properties, request_json, rolling_dates, session, split
+    from .google_analytics import (
+        GA4_METRIC, REALTIME_METRIC, ga4_url, gsc_today, list_properties, request_json, rolling_dates, session, split,
+    )
 else:
-    from google_analytics import list_properties, request_json, rolling_dates, session, split
+    from google_analytics import (
+        GA4_METRIC, REALTIME_METRIC, ga4_url, gsc_today, list_properties, request_json, rolling_dates, session, split,
+    )
 
 mcp = MCPServer("google-data")
 
@@ -65,7 +69,7 @@ def ga4_report(
     property_id: str,
     days: int = 28,
     dimensions: str = "",
-    metrics: str = "sessions",
+    metrics: str = GA4_METRIC,
     limit: int = 100,
     offset: int = 0,
     start_date: str = "",
@@ -83,6 +87,7 @@ def ga4_report(
     filter_match: EXACT, BEGINS_WITH, ENDS_WITH, CONTAINS, FULL_REGEXP, PARTIAL_REGEXP.
     dimension_filter_json accepts a raw GA4 FilterExpression JSON object for AND/OR filters.
     """
+    url = ga4_url(property_id)
     if start_date or end_date:
         s_date, e_date = _resolve_date_range(start_date, end_date, date.today())
     else:
@@ -104,9 +109,12 @@ def ga4_report(
 
     if dimension_filter_json:
         try:
-            body["dimensionFilter"] = json.loads(dimension_filter_json)
+            expression = json.loads(dimension_filter_json)
         except json.JSONDecodeError as exc:
             raise ValueError(f"Invalid dimension_filter_json: {exc}") from exc
+        if not isinstance(expression, dict):
+            raise ValueError("dimension_filter_json must be a JSON object.")
+        body["dimensionFilter"] = expression
     elif filter_field or filter_value:
         if not (filter_field and filter_value):
             raise ValueError("Both filter_field and filter_value are required together")
@@ -132,7 +140,6 @@ def ga4_report(
             raise ValueError(f"order_by '{order_by}' must be included in metrics or dimensions")
 
     s = session(account)
-    url = f"https://analyticsdata.googleapis.com/v1beta/properties/{property_id}:runReport"
     return request_json(s.post, url, json=body)
 
 
@@ -140,18 +147,18 @@ def ga4_report(
 def ga4_realtime(
     property_id: str,
     dimensions: str = "",
-    metrics: str = "activeUsers",
+    metrics: str = REALTIME_METRIC,
     limit: int = 100,
     account: str = "workspace",
 ) -> str:
     """Run a GA4 realtime report for a numeric property ID."""
+    url = ga4_url(property_id, realtime=True)
     s = session(account)
     body = {
         "dimensions": [{"name": d} for d in split(dimensions)],
         "metrics": [{"name": m} for m in split(metrics)],
         "limit": limit,
     }
-    url = f"https://analyticsdata.googleapis.com/v1beta/properties/{property_id}:runRealtimeReport"
     return request_json(s.post, url, json=body)
 
 
@@ -183,11 +190,11 @@ def gsc_query(
 ) -> str:
     """Query Google Search Console search analytics for a site (e.g. 'sc-domain:example.com').
 
-    Use start_date/end_date (YYYY-MM-DD) for exact windows (skips the 2-day lag offset).
+    Dates use Pacific time. Use start_date/end_date (YYYY-MM-DD) for exact windows without the 2-day lag.
     Operators: contains, equals, notContains, notEquals, includingRegex, excludingRegex.
     """
     if start_date or end_date:
-        s_date, e_date = _resolve_date_range(start_date, end_date, date.today())
+        s_date, e_date = _resolve_date_range(start_date, end_date, gsc_today())
     else:
         s_date, e_date = rolling_dates(days, gsc=True)
 

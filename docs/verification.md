@@ -10,7 +10,8 @@ standalone CLI can have different versions.
 | --- | --- |
 | `python -m tooling sync` | The preview shows no pending writes or conflicts. |
 | `python -m tooling doctor` | Managed config and local prerequisites match. Review extra registrations even on a successful exit. |
-| `python -m tooling doctor --live-skills --verbose --smoke` | Selected clients discover the shared skills. Local stdio servers initialize and list tools. CLI auth probes run. |
+| `python -m tooling doctor --verbose --smoke` | Local stdio servers initialize and list tools. CLI auth probes run. |
+| `python -m tooling doctor --live-skills` | Selected clients discover shared skills. Run on a native installation with managed skills and a `parity_file` listing clients. |
 | `python -m tooling doctor --live-mcps codex` | A fresh Codex app server discovers tools for the managed registrations. |
 | `python -m tooling doctor --live-mcps claude` | Claude Code's MCP health check reports the managed registrations connected. |
 | `python -m tooling desktop doctor --full-access` | Existing local permission fields match the optional full-access profile. Only check this target when intended. |
@@ -39,7 +40,20 @@ A tool count alone cannot tell you whether the setup is correct.
 
 A non-quiet doctor run lists active extras for review. They do not fail the
 check. Disabled entries appear in verbose output. There is no allowlist.
-Sync and prune preserve unowned registrations.
+Prune leaves unowned registrations in place. Sync can still change the
+connection for a matching name or rename a plain alias. Check UPDATE and
+RENAME actions as well as PRUNE before applying.
+
+Sync stops for review when a changed endpoint or command would inherit
+authentication helpers, OAuth configuration or unrecognized client settings.
+Confirm the destination and configure its credentials separately. Review
+disabled registrations before reusing a server name or alias. Doctor flags a
+missing configuration that previously held sync-owned entries.
+
+Pruning needs an explicit `mcp_servers` mapping in the shared manifest.
+To retire a single server, set `enabled: false` and review the preview.
+Concurrent applies serialize access to the shared state. If an instruction
+file changed after planning, review that edit and preview sync again.
 
 Start by cleaning up known overlaps. Check for unique read functions, broader
 write access, project references, credential helpers and native dependencies.

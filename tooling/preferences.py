@@ -11,13 +11,15 @@ import tempfile
 
 import yaml
 
+from .manifest import parse_yaml
+
 
 def preferences(repo: Path) -> dict[str, str]:
     # Only the local override may point outside the repository.
     local = repo / "manifest.local.yaml"
     if not local.is_file():
         return {}
-    path = (yaml.safe_load(local.read_text(encoding="utf-8")) or {}).get("preferences_file")
+    path = (parse_yaml(local.read_text(encoding="utf-8"), local.name) or {}).get("preferences_file")
     if path is None:
         return {}
     try:

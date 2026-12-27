@@ -249,7 +249,7 @@ class VisualSmokeTests(unittest.IsolatedAsyncioTestCase):
                 writer.write(
                     b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
                     b"<!doctype html><title>Demo</title>"
-                    b'<button style="width:100px;height:80px" onclick="this.innerText=42">Press</button>'
+                    b'<button style="width:100px;height:80px" onclick="this.innerText=&quot;click-confirmed-fixture&quot;">Press</button>'
                 )
                 await writer.drain()
             except (ConnectionError, asyncio.IncompleteReadError):
@@ -264,8 +264,10 @@ class VisualSmokeTests(unittest.IsolatedAsyncioTestCase):
             url = f"http://127.0.0.1:{http.sockets[0].getsockname()[1]}/"
             async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
                 await client.initialize()
+                labels = iter(["Press", "click-confirmed-fixture"])
                 for name, args in [
                     ("browser_navigate", {"url": url}),
+                    ("browser_snapshot", {}),
                     ("browser_take_screenshot", {}),
                     ("browser_mouse_click_xy", {"x": 20, "y": 20}),
                     ("browser_snapshot", {}),
@@ -275,4 +277,7 @@ class VisualSmokeTests(unittest.IsolatedAsyncioTestCase):
                     if name == "browser_take_screenshot":
                         self.assertTrue(any(item.type == "image" and item.data for item in result.content))
                     if name == "browser_snapshot":
-                        self.assertTrue(any(item.type == "text" and "42" in item.text for item in result.content))
+                        label = next(labels)
+                        self.assertTrue(any(
+                            item.type == "text" and f'button "{label}"' in item.text for item in result.content
+                        ), label)

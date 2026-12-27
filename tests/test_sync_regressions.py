@@ -151,6 +151,9 @@ class SyncTests(unittest.TestCase):
     def test_extras_are_advisory_but_canonical_name_drift_is_reported(self):
         from tooling.doctor import run_doctor
 
+        python = self.root / ".venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.touch()
         self.apply({"current": {**self.http, "canonical_name": True}})
         path = self.paths["claude"]
         config = json.loads(path.read_text())
@@ -159,7 +162,7 @@ class SyncTests(unittest.TestCase):
         servers["off"] = {"command": "disabled", "enabled": False}
         path.write_text(json.dumps(config))
         with redirect_stdout(StringIO()) as out:
-            run_doctor(self.root, "linux", self.home)
+            self.assertEqual(run_doctor(self.root, "linux", self.home), 0)
         self.assertIn("review local MCPs for sharing or retirement: local", out.getvalue())
         self.assertNotIn("local, off", out.getvalue())
         servers["old"] = servers.pop("current")

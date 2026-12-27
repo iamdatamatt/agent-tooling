@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
@@ -22,6 +23,10 @@ def response(text, status=200, content_type="application/json"):
 
 
 class ServerRegressionTests(unittest.TestCase):
+    def setUp(self):
+        self.tokens = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, GOOGLE_TOKEN_DIR=str(self.tokens), GOOGLE_MCP_ENDPOINT="v1self"))
+
     def test_bing_errors_hide_request_url_and_body(self):
         for reply in (requests.ConnectionError("?apikey=fixture"), response("fixture", 401)):
             with patch.object(bing, "_load_key", return_value="fixture"), patch.object(
@@ -119,7 +124,7 @@ class ServerRegressionTests(unittest.TestCase):
     def test_workspace_cursor(self):
         with patch.object(workspace, "_rpc_call", return_value={"tools": []}) as rpc:
             workspace.workspace_list_tools("gmail", cursor="next")
-        rpc.assert_called_once_with("gmail", "a", "tools/list", {"cursor": "next"})
+        rpc.assert_called_once_with("gmail", "a", "tools/list", {"cursor": "next"}, base=self.tokens)
 
     @patch.object(data, "session")
     def test_inclusive_windows(self, session):

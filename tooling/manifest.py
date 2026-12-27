@@ -44,19 +44,45 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return out
 
 
-def load_manifest(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
+def parse_yaml(text: str, label: str) -> Any:
+    """Keep source excerpts and parser messages out of CLI diagnostics."""
     import yaml
 
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        raise ValueError(f"Invalid YAML in {label}{where}.") from None
+
+
+def _validate_servers(servers: Any) -> None:
+    if not isinstance(servers, dict):
+        raise ValueError("Expected a server mapping in the manifest.")
+    for name, cfg in servers.items():
+        if not isinstance(name, str) or not name.strip() or not isinstance(cfg, dict):
+            raise ValueError("Expected a named server with a settings mapping.")
+        if not isinstance(cfg.get("enabled", True), bool):
+            raise ValueError(f"Expected a boolean enabled flag for {name}.")
+
+
+def load_manifest(repo_root: Path = REPO_ROOT, *, pruning: bool = False) -> dict[str, Any]:
     base_path = repo_root / "manifest.yaml"
-    data = yaml.safe_load(base_path.read_text(encoding="utf-8")) or {}
+    data = parse_yaml(base_path.read_text(encoding="utf-8"), base_path.name)
+    if not isinstance(data, dict) or (pruning and "mcp_servers" not in data):
+        raise ValueError("Expected a base manifest with an explicit mcp_servers mapping before pruning.")
+    _validate_servers(data.get("mcp_servers", {}))
     local_path = repo_root / "manifest.local.yaml"
     if local_path.exists():
-        local_data = yaml.safe_load(local_path.read_text(encoding="utf-8")) or {}
+        local_data = parse_yaml(local_path.read_text(encoding="utf-8"), local_path.name)
+        if local_data is None:
+            local_data = {}
+        if not isinstance(local_data, dict):
+            raise ValueError("Expected local manifest settings.")
         if local_data.get("mcp_servers") is None:
             local_data.pop("mcp_servers", None)
+        _validate_servers(local_data.get("mcp_servers", {}))
         data = _deep_merge(data, local_data)
-    if not isinstance(data.get("mcp_servers", {}), dict):
-        raise ValueError("Expected a server mapping in the manifest.")
     if "google_client_id" in data:
         client = data["google_client_id"]
         if not isinstance(client, str) or not client.strip() or client != client.strip():
@@ -83,16 +109,24 @@ def resolve_mcps(
 ) -> dict[str, dict[str, Any]]:
     plat = plat or detect_platform()
     py = str(venv_python(repo_root, plat))
-    servers = manifest.get("mcp_servers") or {}
+    servers = manifest.get("mcp_servers", {})
+    _validate_servers(servers)
     resolved: dict[str, dict[str, Any]] = {}
     for name, cfg in servers.items():
-        if not isinstance(cfg, dict) or not cfg.get("enabled", True):
+        if not cfg.get("enabled", True):
             continue
         unknown = sorted(str(key) for key in cfg.keys() - MCP_KEYS)
         if unknown:
             raise ValueError(f"Unsupported manifest settings for {name}: {', '.join(unknown)}. "
                              "Put environment variables and headers in the client config, or secrets in .env.")
         transport = cfg.get("transport") or ("http" if cfg.get("url") else "stdio")
+        if transport not in ("http", "stdio"):
+            raise ValueError(f"Unsupported transport for {name}")
+        target = cfg.get("url") if transport == "http" else cfg.get("script") or cfg.get("command")
+        if not isinstance(target, str) or not target.strip():
+            raise ValueError(f"Missing connection target for {name}")
+        if not isinstance(cfg.get("args", []), list):
+            raise ValueError(f"Expected a list of arguments for {name}")
         if "canonical_name" in cfg and (transport != "http" or not isinstance(cfg["canonical_name"], bool)):
             raise ValueError(f"canonical_name requires an HTTP server and a boolean for {name}")
         if transport == "http":

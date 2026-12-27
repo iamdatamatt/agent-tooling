@@ -1,7 +1,8 @@
 # Read only the local skills panels. Never invoke skill switches or upload actions.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-$expected = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$payload = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$expected = @($payload.skills)
 if (!$expected.Count) { throw 'No expected skills.' }
 function Get-AppWindow($name) {
     $procs = @(Get-Process $name -ErrorAction Ignore | Where-Object MainWindowHandle -ne 0)
@@ -24,6 +25,10 @@ $missing = @($expected | Where-Object {
 $drift = $missing.Count -or $enabled -lt $expected.Count
 "ChatGPT: $enabled enabled, $($missing.Count) missing labels"
 if ($missing.Count) { $missing -join ', ' }
+if ('agy' -notin $payload.clients) {
+    if ($drift) { exit 1 }
+    exit 0
+}
 $agy = Get-AppWindow 'Antigravity'
 for ($i=0; $i -lt 50; $i++) {
     $all = @(Get-Buttons $agy)

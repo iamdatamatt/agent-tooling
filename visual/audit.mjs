@@ -10,6 +10,13 @@ import { filmstrip } from './filmstrip.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const numbered = (i) => String(i).padStart(5, '0');
+const traffic = () => ({
+  failedRequests: 0,
+  blocked: 0,
+  dependencies: [],
+  httpErrors: 0,
+  pageErrors: 0,
+});
 
 // External data reads are a separate opt-in from loading static assets.
 export function permitsDependency(plan, url, method, kind) {
@@ -57,8 +64,11 @@ async function guard(page, plan, report, attached) {
       }
     });
   }
+  // A priming request may finish (or be cancelled) during the measured reload.
+  let current = report.priming ?? report;
+  const startedIn = new WeakMap();
   // Keep only plan positions and browser resource classes. Do not persist URLs.
-  function record(url, kind, event) {
+  function record(counts, url, kind, event) {
     const data = ['fetch', 'xhr'].includes(kind);
     // CDP can label a Playwright fetch as XHR when interception pauses it.
     if (data) kind = 'fetch/xhr';
@@ -71,7 +81,7 @@ async function guard(page, plan, report, attached) {
         : index < 0
           ? 'other'
           : (data ? 'data-' : 'asset-') + (index + 1);
-    let row = report.dependencies.find(
+    let row = counts.dependencies.find(
       (r) => r.source === source && r.kind === kind
     );
     if (!row) {
@@ -84,13 +94,19 @@ async function guard(page, plan, report, attached) {
         httpErrors: 0,
         failed: 0,
       };
-      report.dependencies.push(row);
+      counts.dependencies.push(row);
     }
     row[event]++;
   }
-  const observeRequest = (request, event) =>
-    record(new URL(request.url()), request.resourceType(), event);
-  page.on('request', (request) => observeRequest(request, 'requests'));
+  function observeRequest(request, event) {
+    const counts = startedIn.get(request) ?? current;
+    record(counts, new URL(request.url()), request.resourceType(), event);
+    return counts;
+  }
+  page.on('request', (request) => {
+    startedIn.set(request, current);
+    observeRequest(request, 'requests');
+  });
   function permitted(method, address, kind, main) {
     const url = new URL(address);
     const doc = kind === 'document';
@@ -109,8 +125,8 @@ async function guard(page, plan, report, attached) {
       !url.username &&
       !url.password;
     if (!allowed) {
-      report.blocked++;
-      record(url, kind, 'blocked');
+      current.blocked++;
+      record(current, url, kind, 'blocked');
       if (doc && main) failure = 'navigation';
     }
     return allowed;
@@ -173,6 +189,10 @@ async function guard(page, plan, report, attached) {
         uploadThroughput: 90000,
       });
     report.networkGuard = 'isolated interception';
+    await page.routeWebSocket('**/*', (ws) => {
+      current.blocked++;
+      void ws.close().catch(() => {});
+    });
   }
   page.on('popup', () => {
     failure = 'popup';
@@ -182,17 +202,17 @@ async function guard(page, plan, report, attached) {
     void download.cancel().catch(() => {});
   });
   page.on('response', (r) => {
-    observeRequest(r.request(), 'responses');
+    const counts = observeRequest(r.request(), 'responses');
     if (r.status() >= 400) {
-      report.httpErrors++;
+      counts.httpErrors++;
       observeRequest(r.request(), 'httpErrors');
     }
   });
   page.on('requestfailed', (request) => {
-    report.failedRequests++;
-    observeRequest(request, 'failed');
+    const counts = observeRequest(request, 'failed');
+    counts.failedRequests++;
   });
-  page.on('pageerror', () => report.pageErrors++);
+  page.on('pageerror', () => current.pageErrors++);
   page.on('framenavigated', (f) => {
     if (f !== page.mainFrame() || f.url() === expected) return;
     if (normalizing && verifiedFixture && !failure && !attached) {
@@ -213,18 +233,27 @@ async function guard(page, plan, report, attached) {
   });
   return {
     violated: () => !!failure,
-    onExpectedPage: () => page.url() === expected,
     expect(path) {
       expected = origin + path;
       return expected;
     },
     check() {
-      if (failure || !this.onExpectedPage()) throw new Error('Unexpected page');
+      if (failure || page.url() !== expected) throw new Error('Unexpected page');
+    },
+    async checkIdentity() {
+      this.check();
+      if (!attached) return;
+      const prompts = page.locator(
+        'input[type=password]:visible,input[autocomplete=one-time-code]:visible'
+      );
+      if (await prompts.count()) throw new Error('Sign-in required');
+      this.check();
     },
     settled() {
       normalizing = false;
     },
     async load(reload) {
+      if (reload) current = report;
       normalizing = !!plan.fixtureQueryKeys;
       loading = true;
       verifiedFixture = false;
@@ -281,7 +310,7 @@ async function act(page, a, scope) {
         return control.tagName === 'INPUT';
       }, destination);
       if (unsafe) throw new Error('Unsafe click target');
-      scope.check();
+      await scope.checkIdentity();
       if (a.to) scope.expect(a.to);
       await el.click();
       if (a.to)
@@ -366,11 +395,8 @@ export async function run(raw, out, attached = false, auto = false) {
     slow: !!plan.slow,
     requestedFps: plan.fps,
     missedSnapshots: 0,
-    failedRequests: 0,
-    blocked: 0,
-    dependencies: [],
-    httpErrors: 0,
-    pageErrors: 0,
+    ...traffic(),
+    ...(plan.warm ? { priming: traffic() } : {}),
     actions: [],
     frames: [],
     screenshots: [],
@@ -387,30 +413,29 @@ export async function run(raw, out, attached = false, auto = false) {
     page,
     scope,
     init,
+    manualObserver,
     capturing = false,
     start,
     stage = 'browser launch',
     frameError = false,
     bytes = 0;
   const elapsed = () => Date.now() - start;
+  const images = [];
+  function writeImage(file, data) {
+    // Even a failed write can leave a partial image on disk.
+    const target = path.join(out, file);
+    images.push(target);
+    fs.writeFileSync(target, data);
+  }
   const snapshot = async () => {
-    scope.check();
-    if (
-      attached &&
-      (await page
-        .locator(
-          'input[type=password]:visible,input[autocomplete=one-time-code]:visible'
-        )
-        .count())
-    )
-      throw new Error('Sign-in required');
+    await scope.checkIdentity();
     const file = 'screenshots/' + numbered(report.screenshots.length) + '.png';
     // Playwright can wait for fonts. Keep the cast running and measure this delay.
     const startMs = elapsed();
     try {
       const png = await page.screenshot({ animations: 'allow', timeout: 2000 });
       scope.check();
-      fs.writeFileSync(path.join(out, file), png);
+      writeImage(file, png);
       report.screenshots.push({ file, startMs, ms: elapsed() });
     } catch (error) {
       if (error.name !== 'TimeoutError') throw error;
@@ -461,12 +486,6 @@ export async function run(raw, out, attached = false, auto = false) {
     page.setDefaultTimeout(6000);
     stage = 'request guard';
     scope = await guard(page, plan, report, attached);
-    stage = 'WebSocket guard';
-    if (!attached)
-      await page.routeWebSocket('**/*', (ws) => {
-        report.blocked++;
-        void ws.close().catch(() => {});
-      });
     if (plan.warm) {
       stage = 'cache priming';
       await scope.load(false);
@@ -491,7 +510,7 @@ export async function run(raw, out, attached = false, auto = false) {
     const config = { origin: new URL(plan.url).origin, key, started: start };
     if (auto || !attached || plan.reload)
       init = await page.addInitScript(observe, config);
-    else await page.evaluate(observe, config);
+    else manualObserver = await page.evaluateHandle(observe, config);
     stage = 'screencast';
     await page.screencast.start({
       path: path.join(out, 'recording.webm'),
@@ -507,7 +526,7 @@ export async function run(raw, out, attached = false, auto = false) {
         }
         const file = 'frames/' + numbered(report.frames.length) + '.jpg';
         try {
-          fs.writeFileSync(path.join(out, file), data);
+          writeImage(file, data);
           report.frames.push({
             file,
             ms: Math.round(timestamp - start),
@@ -523,6 +542,8 @@ export async function run(raw, out, attached = false, auto = false) {
     stage = 'load';
     if (auto || !attached || plan.reload)
       await scope.load(!auto && (attached || plan.warm));
+    if (plan.reload)
+      manualObserver = await page.evaluateHandle((k) => window[k], key);
     if (
       attached &&
       (await page.evaluate(() => !!navigator.serviceWorker?.controller))
@@ -539,7 +560,7 @@ export async function run(raw, out, attached = false, auto = false) {
     await snapshot();
     for (const [i, a] of plan.actions.entries()) {
       stage = 'action ' + (i + 1) + ' (' + a.type + ')';
-      scope.check();
+      await scope.checkIdentity();
       if (frameError || elapsed() > 90000) throw new Error('Capture limit');
       const marker = { kind: 'action', type: a.type, ms: elapsed() };
       report.actions.push(marker);
@@ -550,8 +571,12 @@ export async function run(raw, out, attached = false, auto = false) {
     }
     stage = 'final sampling';
     await sleep(350);
-    scope.check();
-    report.metrics = await page.evaluate((k) => window[k](true), key);
+    await scope.checkIdentity();
+    report.metrics = manualObserver
+      ? await manualObserver.evaluate((stop) => stop(true))
+      : await page.evaluate((k) => window[k](true), key);
+    await manualObserver?.dispose();
+    manualObserver = null;
     report.summary = summarize(report.metrics.events);
     report.durationMs = elapsed();
     stage = 'video finalization';
@@ -562,7 +587,7 @@ export async function run(raw, out, attached = false, auto = false) {
     scope.check();
     await init?.dispose();
     init = null;
-    scope.check();
+    await scope.checkIdentity();
     await scope.release();
     if (auto) await page.close();
     await browser.close();
@@ -592,15 +617,17 @@ export async function run(raw, out, attached = false, auto = false) {
     if (capturing) await page.screencast.stop().catch(() => {});
     if (browser) {
       await init?.dispose().catch(() => {});
-      if (page && scope?.onExpectedPage())
-        await page.evaluate((k) => window[k]?.(true), key).catch(() => {});
+      // A handle survives an SPA route change but cannot run in a new document.
+      if (manualObserver) {
+        await manualObserver.evaluate((stop) => stop(false)).catch(() => {});
+        await manualObserver.dispose().catch(() => {});
+      }
       if (scope) await scope.release();
       if (auto && page) await page.close().catch(() => {});
       await browser.close().catch(() => {});
     }
     if (!report.complete) {
-      for (const { file } of [...report.frames, ...report.screenshots])
-        fs.rmSync(path.join(out, file), { force: true });
+      for (const file of images) fs.rmSync(file, { force: true });
       for (const name of ['filmstrip.jpg', 'recording.webm', 'index.html'])
         fs.rmSync(path.join(out, name), { force: true });
       report.frames = [];

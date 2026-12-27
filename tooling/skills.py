@@ -19,7 +19,7 @@ import yaml
 
 from servers.local_env import is_reserved_name
 
-from .manifest import default_skill_targets, detect_platform, load_manifest
+from .manifest import default_skill_targets, detect_platform, load_manifest, parse_yaml
 
 
 def require(condition, message):
@@ -32,15 +32,19 @@ def valid_name(value):
 
 
 def read(path):
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = parse_yaml(path.read_text(encoding="utf-8"), path.name)
     require(isinstance(data, dict), f"Expected a mapping in {path}")
     return data
 
 
 def write(path, data):
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as f:
-        yaml.safe_dump(data, f, sort_keys=False)
-    Path(f.name).replace(path)
+    tmp = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False)
+    try:
+        with tmp:
+            yaml.safe_dump(data, tmp, sort_keys=False)
+        Path(tmp.name).replace(path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def registry(manifest, updating=False, source=None):
@@ -158,15 +162,34 @@ def base(home):
     return home / ".local/share/agent-tooling/registry"
 
 
+# A leading dot cannot occur in a registry source name or its receipt.
+REPORT = ".check-report.yaml"
+
+
 def report_issue(manifest, home):
-    report = base(home) / "report.yaml"
-    if not manifest.get("skill_registry") or not report.exists():
+    if not manifest.get("skill_registry"):
         return None
+    report = base(home) / REPORT
+    if not report.exists():
+        report = base(home) / "report.yaml"
+        if not report.exists():
+            return None
     data = read(report)
+    if "checked" not in data:  # A receipt for a source called report.
+        return None
     if datetime.now(timezone.utc).timestamp() - report.stat().st_mtime > 9 * 86400:
         return "Skill check overdue. Run skills check --report."
-    if data.get("updates") and data.get("pins") == {k: v["revision"] for k, v in registry(manifest)[1].items()}:
-        return "Upstream skill updates available. Review with skills diff."
+    pins = {k: v["revision"] for k, v in registry(manifest)[1].items()}
+    if "pending" in data:
+        require(isinstance(data["pending"], list) and all(valid_name(k) for k in data["pending"])
+                and isinstance(data.get("pins"), dict), "Invalid skill report. Run skills check --report.")
+        pending = [key for key in data["pending"] if key in pins and pins[key] == data["pins"].get(key)]
+        if pending:
+            return f"Upstream skill updates available for {', '.join(pending)}. Review with skills diff."
+    elif data.get("updates"):
+        if data.get("pins") == pins:
+            return "Upstream skill updates available. Review with skills diff."
+        return "Skill pins changed since the last update report. Run skills check --report."
     return None
 
 
@@ -251,6 +274,7 @@ def run(args):
     specs, pins, lock = registry(manifest, updating=action in ("update", "diff"), source=args.source)
     require(not args.source or args.source in specs, "Unknown source")
     messages = []
+    pending = []
     changed = False
     if action == "status":
         for message in overlaps(home, args.platform or detect_platform(), pins):
@@ -276,7 +300,9 @@ def run(args):
                 continue
             old, new = pin.get("hashes", {}), candidate["hashes"]
             delta = sorted(n for n in old.keys() | new.keys() if old.get(n) != new.get(n))
-            changed |= bool(delta)
+            if delta:
+                pending.append(key)
+                changed = True
             messages.append(f"{key} {candidate['revision']} " + (", ".join(delta) or "selected skills unchanged"))
             print(messages[-1])
             if action == "diff":
@@ -287,13 +313,19 @@ def run(args):
                     require(verified == pin, "Locked source mismatch")
                 show_diff(previous, selected)
             if action == "update" and args.apply:
-                require(not any(set(new).intersection(p["hashes"]) for k, p in pins.items() if k != key),
-                        "Duplicate skill name across sources")
-                pins[key] = candidate
-                write(lock, pins)
+                # Stage outside the lock, then re-read all pins before committing.
+                # Writers of different sources keep each other's reviewed updates.
+                with FileLock(str(lock) + ".lck", timeout=60, mode=0o600):
+                    latest, current, _ = registry(manifest, updating=True, source=key)
+                    require(latest.get(key) == spec and current.get(key) == pins.get(key),
+                            "Skill source or revision changed. Review again before updating.")
+                    require(not any(set(new).intersection(p["hashes"]) for k, p in current.items() if k != key),
+                            "Duplicate skill name across sources")
+                    current[key] = candidate
+                    write(lock, current)
     if args.report:
         base(home).mkdir(parents=True, exist_ok=True)
-        write(base(home) / "report.yaml", dict(checked=datetime.now(timezone.utc).isoformat(),
-                                               updates=changed, pins={k: v["revision"] for k, v in pins.items()},
-                                               results=messages))
+        write(base(home) / REPORT, dict(checked=datetime.now(timezone.utc).isoformat(),
+                                        updates=changed, pending=pending, pins={k: v["revision"] for k, v in pins.items()},
+                                        results=messages))
     return int(changed and action in ("status", "check"))

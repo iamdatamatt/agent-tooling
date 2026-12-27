@@ -79,12 +79,11 @@ export function observe({ key, origin, started }) {
       signal: life.signal,
     });
   }
-  window[key] = (stop) => {
-    if (stop) {
-      for (const observer of observers) observer.disconnect();
-      life.abort();
-      delete window[key];
-    }
+  window[key] = (collect) => {
+    for (const observer of observers) observer.disconnect();
+    life.abort();
+    delete window[key];
+    if (!collect) return;
     const images = [...document.images].filter(
       (i) => i.currentSrc || i.hasAttribute('src')
     );
@@ -105,6 +104,7 @@ export function observe({ key, origin, started }) {
         .length,
     };
   };
+  return window[key];
 }
 
 // Maximum session sum. Include shifts after input in the timeline but not CLS.

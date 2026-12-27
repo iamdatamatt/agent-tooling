@@ -22,7 +22,7 @@ When switching machines:
 1. `git pull` in your local `agent-tooling` clone (the `post-merge` hook runs `doctor --quiet` automatically).
 2. For browser dependency drift, run `python -m tooling.visual install` from the activated virtual environment. Review [browser setup](browsers.md) and preview `python -m tooling sync` before applying config changes with `--apply`.
 3. Remote OAuth MCPs (`http` transport with `auth: oauth` — `openseo`, `sonos`, `craft`) require a one-time browser login per machine/harness (`doctor` checks config presence, not per-harness OAuth tokens).
-4. Harness-specific skills and plugins are intentionally out of scope for this repo.
+4. Review skill and plugin actions in the sync preview too. Local [parity settings](../README.md#check-skill-discovery-and-plugin-overlap) can disable retired Codex plugins and overlapping plugin skills.
 
 ## Windows App Control note
 

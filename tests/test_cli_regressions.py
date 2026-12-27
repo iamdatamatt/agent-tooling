@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from tooling.__main__ import main
 from tooling.doctor import _git_behind_count, _skill_git_scope, run_doctor
-from tooling.hooks import _claude_hook_command, _legacy_commands, run_hooks
+from tooling.hooks import _claude_hook_command, _shell_path, run_hooks
 from tooling.manifest import REPO_ROOT, load_manifest, resolve_mcps, venv_python
 
 
@@ -26,10 +26,52 @@ class CliRegressionTests(unittest.TestCase):
         self.repo = root / "repo"
         self.home.mkdir()
         self.repo.mkdir()
+        # A caller may be inside a Git hook with another index and worktree.
+        self.enterContext(patch.dict(os.environ))
+        for key in list(os.environ):
+            if key.upper().startswith("GIT_"):
+                del os.environ[key]
+        os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                          GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.hooksPath",
+                          GIT_CONFIG_VALUE_0=str(root / "empty-hooks"))
         self.enterContext(patch.dict(os.environ, {
             "CODEX_HOME": "", "CLAUDE_CONFIG_DIR": "", "LOCALAPPDATA": "",
             "GOOGLE_TOKEN_DIR": "", "BING_WEBMASTER_API_KEY": "",
         }))
+
+    @unittest.skipUnless(os.name == "nt", "uses native Windows PowerShell")
+    def test_windows_bootstrap_tries_launcher_after_old_python(self):
+        script = self.repo / "bootstrap.ps1"
+        shutil.copyfile(REPO_ROOT / "bootstrap.ps1", script)
+        (self.repo / "python.cmd").write_text("@exit /b 1\n")
+        (self.repo / "py.cmd").write_text(
+            '@if "%1"=="-c" exit /b 0\n@echo %* > selected.txt\n@exit /b 0\n')
+        shell = shutil.which("powershell.exe")
+        subprocess.run([shell, "-NoProfile", "-NonInteractive", "-File", str(script), "--upgrade"],
+                       env={**os.environ, "PATH": str(self.repo)}, check=True, timeout=15)
+        self.assertEqual((self.repo / "selected.txt").read_text().strip(), "-m tooling bootstrap --upgrade")
+
+    def test_fixture_ignores_an_inherited_git_index(self):
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.home, stderr=subprocess.PIPE)
+
+        git("init", "-b", "main")
+        git("-c", "user.name=Fixture", "-c", "user.email=test@example.org",
+            "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "base")
+        staged = self.home / "other.txt"
+        staged.write_text("staged")
+        git("add", "other.txt")
+
+        def snapshot():
+            return git("rev-parse", "HEAD"), git("diff", "--cached"), staged.read_bytes()
+
+        before = snapshot()
+        with patch.dict(os.environ, GIT_DIR=str(self.home / ".git"), GIT_WORK_TREE=str(self.home),
+                        GIT_INDEX_FILE=str(self.home / ".git/index")):
+            case = type(self)("test_plugin_drift_ignores_unrelated_commits_and_local_files")
+            result = case.run()
+            self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        self.assertEqual(snapshot(), before)
 
     def test_bootstrap_help_without_site_packages(self) -> None:
         result = subprocess.run(
@@ -117,9 +159,22 @@ class CliRegressionTests(unittest.TestCase):
         settings.parent.mkdir()
         for plat in ("linux", "win"):
             current = _claude_hook_command(self.repo, plat)
-            legacy = _legacy_commands(self.repo, plat)
+            # Preserve historical formats even if the production matcher drops one.
+            py = venv_python(self.repo, plat)
+            legacy = [f'"{py}" -m tooling doctor --quiet']
+            if plat == "win":
+                legacy.extend([
+                    f'"{py}" -c "import sys; sys.path.insert(0, {self.repo.as_posix()!r}); '
+                    'from tooling.__main__ import main; raise SystemExit(main())" doctor --quiet',
+                    f'"{py}" -I -c "import sys; sys.path.insert(0, sys.argv.pop(1)); '
+                    f'from tooling.__main__ import main; raise SystemExit(main())" "{self.repo}" doctor --quiet',
+                ])
+            else:
+                legacy.extend([
+                    f'PYTHONPATH="{self.repo}" "{py}" -m tooling doctor --quiet',
+                    f'PYTHONPATH={_shell_path(self.repo)} {_shell_path(py)} -P -m tooling doctor --quiet',
+                ])
             self.assertNotIn(current, legacy)
-            self.assertIn(f'"{venv_python(self.repo, plat)}" -m tooling doctor --quiet', legacy)
             for command in legacy:
                 for action, expected in (("install", [current]), ("uninstall", [])):
                     with self.subTest(plat=plat, command=command, action=action), redirect_stdout(StringIO()):
@@ -236,6 +291,30 @@ class CliRegressionTests(unittest.TestCase):
             for expected in (1, 2, 2):
                 _git_behind_count(self.repo)
                 self.assertEqual(len(fetches), expected)
+
+    def test_plugin_fetch_cache_tracks_checkout_and_remote(self):
+        other = self.home / "other"
+        for path in [self.repo, other]:
+            (path / ".git").mkdir(parents=True)
+        calls = []
+        remote = "https://private.example/one"
+
+        def git(cmd, **kwargs):
+            calls.append(cmd)
+            value = remote if "get-url" in cmd else "0" if "rev-list" in cmd else ""
+            return subprocess.CompletedProcess(cmd, 0, stdout=value)
+
+        cache = self.home / "cache"
+        with patch("tooling.doctor.subprocess.run", side_effect=git):
+            for scope in ["plugins/a", "plugins/b"]:
+                _git_behind_count(self.repo, cache, scope=scope)
+            self.assertEqual(sum("fetch" in cmd for cmd in calls), 1)
+            self.assertEqual(sum("rev-list" in cmd for cmd in calls), 2)
+            _git_behind_count(other, cache, scope="plugins/a")
+            remote = "https://private.example/two"
+            _git_behind_count(other, cache, scope="plugins/a")
+        self.assertEqual(sum("fetch" in cmd for cmd in calls), 3)
+        self.assertNotIn("private.example", cache.read_text())
 
     def test_copying_local_manifest_example_preserves_default_servers(self) -> None:
         shutil.copyfile(REPO_ROOT / "manifest.yaml", self.repo / "manifest.yaml")

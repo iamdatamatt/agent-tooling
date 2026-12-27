@@ -5,8 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from google.auth.transport.requests import AuthorizedSession
 
@@ -14,6 +15,16 @@ if __package__:
     from .google_tokens import read_credentials, validate_account
 else:
     from google_tokens import read_credentials, validate_account
+
+GA4_METRIC = "sessions"
+REALTIME_METRIC = "activeUsers"
+
+
+def ga4_url(property_id: str, *, realtime: bool = False) -> str:
+    if not property_id.isascii() or not property_id.isdigit():
+        raise ValueError("Provide a numeric GA4 property ID without the properties/ prefix.")
+    method = "runRealtimeReport" if realtime else "runReport"
+    return f"https://analyticsdata.googleapis.com/v1beta/properties/{property_id}:{method}"
 
 
 def session(account: str) -> AuthorizedSession:
@@ -48,12 +59,17 @@ def list_properties(s: AuthorizedSession, page_token: str = "") -> str:
     return request_json(s.get, "https://analyticsadmin.googleapis.com/v1beta/accountSummaries", params=params)
 
 
+def gsc_today() -> date:
+    """Search Console groups dates by Pacific time, including daylight saving."""
+    return datetime.now(ZoneInfo("America/Los_Angeles")).date()
+
+
 def rolling_dates(days: int, *, gsc: bool = False) -> tuple[str, str]:
     """Both endpoints are inclusive. GA4 relative dates use the property's clock."""
     if days < 1:
         raise ValueError("days must be positive")
     if gsc:
-        end = date.today() - timedelta(days=2)  # GSC lags ~2 days
+        end = gsc_today() - timedelta(days=2)  # GSC lags ~2 days
         return (end - timedelta(days=days - 1)).isoformat(), end.isoformat()
     return ("today" if days == 1 else f"{days - 1}daysAgo"), "today"
 
@@ -73,7 +89,7 @@ def main() -> None:
         p = sub.add_parser(name)
         p.add_argument("property_id")
         p.add_argument("--dims", default="")
-        p.add_argument("--metrics", default="sessions")
+        p.add_argument("--metrics", default=REALTIME_METRIC if name == "realtime" else GA4_METRIC)
         p.add_argument("--limit", type=int, default=100)
         if name == "report":
             p.add_argument("--days", type=int, default=28)
@@ -85,11 +101,11 @@ def main() -> None:
     a = ap.parse_args()
     if getattr(a, "days", 1) < 1:
         ap.error("--days must be positive")
-    s = session(a.account)
 
     if a.cmd == "properties":
-        print(list_properties(s, a.page_token))
+        print(list_properties(session(a.account), a.page_token))
     elif a.cmd in ("report", "realtime"):
+        url = ga4_url(a.property_id, realtime=a.cmd == "realtime")
         body: dict = {
             "dimensions": [{"name": d} for d in split(a.dims)],
             "metrics": [{"name": m} for m in split(a.metrics)],
@@ -98,13 +114,9 @@ def main() -> None:
         if a.cmd == "report":
             start, end = rolling_dates(a.days)
             body["dateRanges"] = [{"startDate": start, "endDate": end}]
-            method = "runReport"
-        else:
-            method = "runRealtimeReport"
-        url = f"https://analyticsdata.googleapis.com/v1beta/properties/{a.property_id}:{method}"
-        print(request_json(s.post, url, json=body))
+        print(request_json(session(a.account).post, url, json=body))
     elif a.cmd == "gsc-sites":
-        print(request_json(s.get, "https://www.googleapis.com/webmasters/v3/sites"))
+        print(request_json(session(a.account).get, "https://www.googleapis.com/webmasters/v3/sites"))
     elif a.cmd == "gsc-query":
         start, end = rolling_dates(a.days, gsc=True)
         body = {
@@ -114,7 +126,7 @@ def main() -> None:
             "rowLimit": a.limit,
         }
         url = f"https://www.googleapis.com/webmasters/v3/sites/{quote(a.site, safe='')}/searchAnalytics/query"
-        print(request_json(s.post, url, json=body))
+        print(request_json(session(a.account).post, url, json=body))
 
 
 if __name__ == "__main__":

@@ -29,7 +29,10 @@ def token_base_dir(repo_root: Path = REPO_ROOT, home: Path | None = None) -> Pat
     configured = os.environ.get("GOOGLE_TOKEN_DIR") or load_env_file(repo_root).get("GOOGLE_TOKEN_DIR")
     if not configured:
         return home / ".config" / "agent-tooling" / "google"
-    path = Path(configured).expanduser()
+    path = Path(configured)
+    if path.parts[:1] == ("~",):
+        return home.joinpath(*path.parts[1:])
+    path = path.expanduser()
     return path if path.is_absolute() else repo_root / path
 
 

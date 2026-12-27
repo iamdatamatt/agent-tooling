@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from concurrent.futures import Future
 import json
 import os
 from pathlib import Path
@@ -116,18 +117,22 @@ def issues(home, paths, cfg, sources):
             if copies:
                 problems.append(f"Hermes {skills.parent.name}: {len(copies)} retired {alias} skill copies")
     codex = tomllib.loads(read_file(paths["codex"])[1])
+    rules = codex.get("skills", {}).get("config", [])
+    disabled_paths = {rule["path"]: rule.get("enabled") is False for rule in rules if "path" in rule}
     for app, directory, active in [
         ("Codex", paths["codex"].parent, {k for k, v in codex.get("plugins", {}).items() if v.get("enabled")}),
         ("Claude", claude, {k for k, v in enabled.items() if v}),
     ]:
         for folder in (directory / "plugins/cache").glob("*/*/*/skills"):
             plugin = folder.parents[1].name + "@" + folder.parents[2].name
-            if plugin not in active or (app == "Codex" and plugin in cfg.get("prefer_local", [])):
+            if plugin not in active:
                 continue
-            common = sorted(p.parent.name for p in folder.glob("*/SKILL.md") if p.parent.name in managed)
+            # A preference alone does not disable an unlocked duplicate.
+            common = sorted(p.parent.name for p in folder.glob("*/SKILL.md")
+                            if p.parent.name in managed and not (app == "Codex" and disabled_paths.get(str(p))))
             if common:
                 problems.append(f"{app} enabled plugin {plugin} has cached overlap: {', '.join(common)}")
-    for rule in codex.get("skills", {}).get("config", []):
+    for rule in rules:
         if rule.get("enabled") is False and rule.get("name") in managed:
             problems.append(f"Managed skill disabled by name: {rule['name']}")
     for directory in [home / ".agents/skills", paths["codex"].parent / "skills", claude / "skills",
@@ -146,42 +151,69 @@ def probe(command, requests, home, timeout=35):
     """Read JSON protocol responses without sending a model turn."""
     proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             text=True, encoding="utf-8", cwd=home, start_new_session=os.name != "nt")
-    def stop():
-        if proc.poll() is None:
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
-            else:
-                import signal
+    # Blocking reads and writes belong to the worker. The deadline must hold
+    # even if a descendant inherits a pipe after the client exits.
+    result = Future()
+
+    def exchange():
+        try:
+            with proc.stdin, proc.stdout:
+                for message, accept in requests:
+                    proc.stdin.write(json.dumps(message) + "\n")
+                    proc.stdin.flush()
+                    for line in proc.stdout:
+                        reply = json.loads(line)
+                        if reply.get("error"):
+                            raise ValueError("Protocol error")
+                        if accept(reply):
+                            break
+                    else:
+                        raise ValueError("No discovery response")
+                result.set_result(reply)
+        except Exception as exc:
+            if not result.done():
+                result.set_exception(exc)
+
+    worker = threading.Thread(target=exchange, daemon=True)
+    worker.start()
+    try:
+        return result.result(timeout=timeout)
+    finally:
+        if os.name == "nt":
+            if proc.poll() is None:
                 try:
-                    os.killpg(proc.pid, signal.SIGTERM)
+                    subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                                   capture_output=True, timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                if proc.poll() is None:
+                    proc.kill()
+        else:
+            import signal
+            def signal_group(sig):
+                try:
+                    os.killpg(proc.pid, sig)
                 except ProcessLookupError:
                     pass
+                except PermissionError:
+                    # macOS can report EPERM for a group with only a zombie.
+                    # Never swallow a failure to stop a live client.
+                    proc.wait(timeout=0.2)
+                    worker.join(timeout=0.2)
+                    if worker.is_alive():
+                        raise
 
-    timer = threading.Timer(timeout, stop)
-    timer.start()
-    try:
-        for message, accept in requests:
-            proc.stdin.write(json.dumps(message) + "\n")
-            proc.stdin.flush()
-            for line in proc.stdout:
-                reply = json.loads(line)
-                if reply.get("error"):
-                    raise ValueError("Protocol error")
-                if accept(reply):
-                    break
-            else:
-                raise ValueError("No discovery response")
-        return reply
-    finally:
-        timer.cancel()
-        stop()
-        proc.stdin.close()
-        proc.stdout.close()
-        try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+            signal_group(signal.SIGTERM)
+            worker.join(timeout=0.2)
+            try:
+                proc.wait(timeout=0.2)
+            except subprocess.TimeoutExpired:
+                pass
+            # An orphan can hold the pipe even after its parent was reaped.
+            if proc.returncode is None or worker.is_alive():
+                signal_group(signal.SIGKILL)
+        proc.wait(timeout=2)
+        worker.join(timeout=0.2)
 
 
 def discover(client, home):
