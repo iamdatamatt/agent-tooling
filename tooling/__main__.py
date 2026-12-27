@@ -84,7 +84,10 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             return run(args)
-        except (OSError, ValueError, subprocess.SubprocessError, yaml.YAMLError) as exc:
+        except yaml.YAMLError:
+            print("Skills stopped. Invalid YAML configuration.")
+            return 2
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
             print(f"Skills stopped. {exc}")
             return 2
     if args.cmd == "desktop":
@@ -149,7 +152,10 @@ def main(argv: list[str] | None = None) -> int:
             # The message would repeat the full command, which can hold private connection details.
             print(f"Sync stopped. A client command failed ({type(exc).__name__}).")
             return 1
-        except (ValueError, OSError, RuntimeError, yaml.YAMLError) as exc:
+        except yaml.YAMLError:
+            print("Sync stopped. Invalid YAML configuration.")
+            return 1
+        except (ValueError, OSError, RuntimeError) as exc:
             print(f"Sync stopped. {exc}")
             return 1
     if args.cmd == "doctor":

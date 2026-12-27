@@ -5,6 +5,8 @@ Windows, WSL, macOS, and Linux, with --platform and --home overrides for testing
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import nullcontext
 import datetime as dt
 import hashlib
 import json
@@ -19,9 +21,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from filelock import FileLock
 import yaml
 
-from .manifest import REPO_ROOT, detect_platform, discover_skills, load_manifest, project_python_command, resolve_mcps, resolve_skill_sources
+from .manifest import (REPO_ROOT, detect_platform, discover_skills, load_manifest, parse_yaml,
+                       project_python_command, resolve_mcps, resolve_skill_sources)
 
 from .preferences import preferences, render, snapshot
 
@@ -44,12 +48,12 @@ def norm_url(url: str) -> str:
 def backup_file(path: Path) -> Path | None:
     if not path.exists() or not path.stat().st_size:
         return None
-    ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f"{path.name}.bak-{ts}-", delete=False) as tmp:
         bak = Path(tmp.name)
     shutil.copy2(path, bak)
-    # Names start with a timestamp. Only consider backups in this function's own format.
-    pattern = re.compile(re.escape(path.name) + r"\.bak-\d{8}-\d{6}(-[a-z0-9_]{8})?")
+    # Keep recognizing legacy timestamps without the six microsecond digits.
+    pattern = re.compile(re.escape(path.name) + r"\.bak-\d{8}-\d{6}(?:-\d{6})?(?:-[a-z0-9_]{8})?")
     older = sorted(p for p in path.parent.iterdir() if pattern.fullmatch(p.name) and p != bak)
     for old in older[:-(KEEP_BACKUPS - 1)]:
         old.unlink(missing_ok=True)
@@ -104,7 +108,14 @@ def _fingerprint(value: Any) -> str:
 
 def save_sync_state(state: dict[str, Any], repo_root: Path) -> None:
     p = repo_root / STATE_FILE
-    p.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    tmp = tempfile.NamedTemporaryFile("w", dir=p.parent, encoding="utf-8", delete=False)
+    try:
+        with tmp:
+            json.dump(state, tmp, indent=2)
+            tmp.write("\n")
+        os.replace(tmp.name, p)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def hermes_config_path(home: Path, plat: str, *, use_env: bool = True) -> Path:
@@ -154,7 +165,9 @@ def _find_matching_server(
         return name, cur
     if spec["transport"] == "http":
         for other_name, other_cfg in servers.items():
-            if isinstance(other_cfg, dict) and _mcp_matches(other_cfg, spec, hermes=hermes):
+            if isinstance(other_cfg, dict) and _mcp_matches(other_cfg, spec) and (
+                not hermes or other_cfg.get("auth") == spec.get("auth")
+            ):
                 return other_name, other_cfg
     return None, None
 
@@ -205,7 +218,7 @@ def _edit_toml(raw: str, changes: dict[str, dict[str, Any] | None]) -> str:
 
 def _apply_hermes_cli(
     path: Path, before: dict[str, Any], changes: dict[str, dict[str, Any] | None],
-    profile: str = "",
+    profile: str, completed: Callable[[str], None],
 ) -> bool:
     exe = shutil.which("hermes")
     native = hermes_config_path(Path.home(), detect_platform())
@@ -229,7 +242,16 @@ def _apply_hermes_cli(
             arg = value if isinstance(value, str) else json.dumps(value)
             flags = ["-p", profile] if profile else []
             subprocess.run([exe, *flags, "config", "set", f"mcp_servers.{name}.{key}", arg], check=True)
+        completed(name)
     return True
+
+
+# Only known non-sensitive options may follow a changed connection. A new
+# client option (including a dynamic header helper) requires manual review.
+_SAFE_CONNECTION_FIELDS = {
+    "type", "url", "serverUrl", "command", "args", "enabled", "disabled",
+    "timeout", "timeout_ms", "startup_timeout_sec", "startup_timeout_ms", "tool_timeout_sec",
+}
 
 
 def sync_mcp_file(
@@ -246,7 +268,7 @@ def sync_mcp_file(
         return [f"[{label}] SKIP   not installed ({cfg_path})"]
     original, raw = read_file(cfg_path)
     if hermes:
-        data = yaml.safe_load(raw) or {}
+        data = parse_yaml(raw, "Hermes configuration") or {}
     elif label == "Codex":
         data = tomllib.loads(raw)
     else:
@@ -283,6 +305,12 @@ def sync_mcp_file(
             and not _mcp_matches(cur, mcps[matched_name], hermes=hermes)
         ):
             matched_name, cur = None, None
+        # Only re-enable a registration the Hermes CLI disabled during our own prune.
+        if (cur is not None and _mcp_matches(cur, spec)
+                and (cur.get("enabled") is False or cur.get("disabled") is True)
+                and (not hermes or cur.get("auth") == spec.get("auth"))
+                and not (hermes and matched_name == name and name in owned and cur.get("enabled") is False)):
+            raise ConnectionConflict(f"{label}: review disabled server {matched_name} for {name}")
         if cur is not None and _mcp_matches(cur, spec, hermes=hermes):
             if matched_name != name and spec.get("canonical_name"):
                 # Only migrate a single plain HTTP registration. Credentials, tool
@@ -303,11 +331,13 @@ def sync_mcp_file(
             actions.append(f"[{label}] SKIP   {name} (in sync{alias})")
             continue
         # Never carry credentials supplied by the user over to a new endpoint or command.
-        if cur and not _mcp_matches(cur, spec) and any(
-            key in cur for key in ("env", "env_vars", "headers", "http_headers", "env_http_headers",
-                                    "bearer_token_env_var", "bearer_token", "api_key")
-        ):
-            raise ConnectionConflict(f"{label} needs a review of connection settings before changing the target for {name}")
+        if cur and not _mcp_matches(cur, spec):
+            extra = cur.keys() - _SAFE_CONNECTION_FIELDS
+            # The Hermes writer removes the old auth mode on a transport switch.
+            if hermes and spec["transport"] == "stdio" and cur.get("auth") == "oauth":
+                extra.discard("auth")
+            if extra:
+                raise ConnectionConflict(f"{label} needs a review of connection settings before changing the target for {name}")
         verb = "UPDATE" if cur is not None else "ADD"
         actions.append(f"[{label}] {verb:<6} {name}")
         entry = _server_entry(label, spec, cur or {})
@@ -322,12 +352,16 @@ def sync_mcp_file(
             updated = yaml.safe_dump(data, sort_keys=False)
         else:
             updated = json.dumps(data, indent=2) + "\n"
-        if hermes and _apply_hermes_cli(cfg_path, before, changes, profile):
-            # Keep the identity of CLI-disabled entries for reactivation.
-            for name, entry in changes.items():
-                if entry is None:
-                    owned[name] = _fingerprint({**before[name], "enabled": False})
-        else:
+
+        def completed(name: str) -> None:
+            # A later command can fail. Only claim a fully written registration
+            # that was already ours or was created in this batch.
+            if changes[name] is None:
+                owned[name] = _fingerprint({**before[name], "enabled": False})
+            if name in owned:
+                managed.setdefault(config_id, {})[name] = owned[name]
+
+        if not hermes or not _apply_hermes_cli(cfg_path, before, changes, profile, completed):
             replace_file(cfg_path, original, updated)
     # Record ownership only once the file holds these entries.
     managed[config_id] = owned
@@ -362,7 +396,7 @@ def upsert_marked_block(existing: str, block: str) -> str:
     return existing + sep + gap + block
 
 
-InstructionChange = tuple[str, Path, str | None]
+InstructionChange = tuple[str, Path, bytes | None, str | None]
 
 
 def instruction_changes(
@@ -390,7 +424,7 @@ def instruction_changes(
     for path, (label, content) in targets.items():
         if label.lower() in disabled:
             continue
-        existing = path.read_text(encoding="utf-8") if path.exists() else ""
+        original, existing = read_file(path)
         if prefs and (path.is_symlink() or path.resolve().is_relative_to(repo_root.resolve())):
             raise ValueError(f"Refusing private guidance in a linked file or tooling checkout: {path}")
         if (existing.count(MARKER_START) != existing.count(MARKER_END)
@@ -398,20 +432,18 @@ def instruction_changes(
                 or existing.find(MARKER_START) > existing.find(MARKER_END)):
             raise ValueError(f"Review ambiguous instruction markers in {path}")
         updated = upsert_marked_block(existing, content)
-        changes.append((label, path, updated if updated != existing else None))
+        changes.append((label, path, original, updated if updated != existing else None))
     return changes
 
 
 def sync_instructions(changes: list[InstructionChange], apply: bool) -> list[str]:
     actions = []
-    for label, path, updated in changes:
+    for label, path, original, updated in changes:
         if updated is None:
             actions.append(f"[{label} Instr] SKIP   {path} (in sync)")
             continue
         if apply:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            backup_file(path)
-            path.write_text(updated, encoding="utf-8")
+            replace_file(path, original, updated)
         actions.append(f"[{label} Instr] {'WROTE' if apply else 'PLAN'}  {path}")
     return actions
 
@@ -452,6 +484,27 @@ def _unlink_dir_link(path: Path, plat: str) -> None:
         path.unlink()
 
 
+def _replace_dir_link(dst: Path, src: Path, plat: str) -> None:
+    # A failed mklink must leave the working link intact. Windows cannot
+    # replace a directory junction in place, so keep it until the swap succeeds.
+    with tempfile.TemporaryDirectory(dir=dst.parent) as tmp:
+        staged = Path(tmp) / "replacement"
+        _make_dir_link(staged, src, plat)
+        if not _is_link_or_junction(dst):
+            raise ValueError(f"Link changed during sync: {dst}")
+        if plat != "win":
+            os.replace(staged, dst)
+            return
+        previous = Path(tmp) / "previous"
+        dst.rename(previous)
+        try:
+            staged.rename(dst)
+        except OSError:
+            previous.rename(dst)
+            raise
+        _unlink_dir_link(previous, plat)
+
+
 def skill_profiles(manifest, config, key="hermes_skill_profiles"):
     if "hermes" in manifest.get("disabled_clients", []):
         return {}
@@ -460,6 +513,13 @@ def skill_profiles(manifest, config, key="hermes_skill_profiles"):
                                                 for n in profiles):
         raise ValueError("Expected a list of Hermes profile names")
     return {n: config.parent / "profiles" / n / "config.yaml" for n in profiles}
+
+
+def external_dirs(skills: Any) -> list[str]:
+    paths = skills.get("external_dirs", []) if isinstance(skills, dict) else None
+    if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+        raise ValueError("Invalid Hermes skills.external_dirs. Expected a list of paths.")
+    return paths
 
 
 def sync_hermes_external_dirs(
@@ -480,9 +540,9 @@ def sync_hermes_external_dirs(
         return [f"[{label}] SKIP   external_dirs (not installed)"]
 
     original, raw = read_file(cfg_path)
-    data = yaml.safe_load(raw) or {}
+    data = parse_yaml(raw, "Hermes configuration") or {}
     skills_cfg = data.setdefault("skills", {})
-    existing = list(skills_cfg.get("external_dirs") or [])
+    existing = external_dirs(skills_cfg)
     existing_norm = {_norm_dir(p) for p in existing}
 
     actions: list[str] = []
@@ -559,8 +619,9 @@ def sync_skill_sources(
         if apply:
             dst.parent.mkdir(parents=True, exist_ok=True)
             if exists:
-                _unlink_dir_link(dst, plat)
-            _make_dir_link(dst, skill_dir, plat)
+                _replace_dir_link(dst, skill_dir, plat)
+            else:
+                _make_dir_link(dst, skill_dir, plat)
     return actions, complete
 
 
@@ -572,11 +633,17 @@ def run_sync(
     prune: bool = False,
     skip_instructions: bool = False,
 ) -> int:
-    plat = plat or detect_platform()
+    # The lock spans the read, every client write and the final state commit.
+    lock = FileLock(str(repo_root / STATE_FILE) + ".lock", timeout=60) if apply else nullcontext()
+    with lock:
+        return _sync(repo_root, plat or detect_platform(), home, apply, prune, skip_instructions)
+
+
+def _sync(repo_root: Path, plat: str, home: Path | None, apply: bool, prune: bool, skip_instructions: bool) -> int:
     explicit_home = home
     paths = harness_paths(home, plat)
     home = home or Path.home()
-    manifest = load_manifest(repo_root)
+    manifest = load_manifest(repo_root, pruning=prune)
     mcps = resolve_mcps(manifest, repo_root=repo_root, plat=plat)
     skill_sources = resolve_skill_sources(manifest, home=home, plat=plat)
     from .parity import plugin_rules, policy
@@ -627,7 +694,7 @@ def run_sync(
             lines.extend(sync_instructions(changes, apply))
             if apply:
                 state["instruction_paths"] = sorted(set(state.get("instruction_paths", [])) |
-                                                    {_fingerprint(str(path)) for _, path, _ in changes})
+                                                    {_fingerprint(str(path)) for _, path, _, _ in changes})
         if complete:
             state["last_sync"] = dt.datetime.now(dt.timezone.utc).isoformat()
     finally:

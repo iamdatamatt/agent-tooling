@@ -44,6 +44,17 @@ Prune leaves unowned registrations in place. Sync can still change the
 connection for a matching name or rename a plain alias. Check UPDATE and
 RENAME actions as well as PRUNE before applying.
 
+Sync stops for review when a changed endpoint or command would inherit
+authentication helpers, OAuth configuration or unrecognized client settings.
+Confirm the destination and configure its credentials separately. Review
+disabled registrations before reusing a server name or alias. Doctor flags a
+missing configuration that previously held sync-owned entries.
+
+Pruning needs an explicit `mcp_servers` mapping in the shared manifest.
+To retire a single server, set `enabled: false` and review the preview.
+Concurrent applies serialize access to the shared state. If an instruction
+file changed after planning, review that edit and preview sync again.
+
 Start by cleaning up known overlaps. Check for unique read functions, broader
 write access, project references, credential helpers and native dependencies.
 Archive the selected entries before removing them. Check live discovery

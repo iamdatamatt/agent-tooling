@@ -167,12 +167,35 @@ def compare(previous, current):
         if left != right:
             result["mcp_names"][name] = {"previous_only": sorted(left - right), "current_only": sorted(right - left)}
     result["same_preferences"] = previous.get("preferences") == current.get("preferences")
-    for app in previous.get("desktop", {}).keys() & current.get("desktop", {}).keys():
-        a = previous["desktop"][app].get("panels", {})
-        b = current["desktop"][app].get("panels", {})
+    # Only compare observations, never include raw prompt or panel text.
+    def observed(label, before, after, key):
+        if key not in before and key not in after:
+            return
+        if key not in before or key not in after:
+            status = "only in previous" if key in before else "only in current"
+            result.setdefault("availability", {})[label] = status
+        elif before[key] != after[key]:
+            result.setdefault("changed", []).append(label)
+
+    observed("antigravity_desktop_preset", previous, current, "antigravity_desktop_preset")
+    old_apps, new_apps = previous.get("desktop", {}), current.get("desktop", {})
+    for app in sorted(old_apps.keys() | new_apps.keys()):
+        if app not in old_apps or app not in new_apps:
+            observed(app, old_apps, new_apps, app)
+            continue
+        left, right = old_apps[app], new_apps[app]
+        for field in ("status", "guidance_matches"):
+            observed(f"{app}.{field}", left, right, field)
+        a = left.get("panels", {})
+        b = right.get("panels", {})
         changed = {}
         for panel in a.keys() | b.keys():
-            old, new = a.get(panel) or {}, b.get(panel) or {}
+            if a.get(panel) is None or b.get(panel) is None:
+                if a.get(panel) != b.get(panel):
+                    result.setdefault("availability", {})[f"{app}.{panel}"] = (
+                        "only in previous" if a.get(panel) is not None else "only in current")
+                continue
+            old, new = a[panel], b[panel]
             keys = sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))
             if keys:
                 changed[panel] = keys
@@ -245,7 +268,9 @@ def run_desktop(args):
         names = sorted(expected(resolve_skill_sources(load_manifest(args.repo_root))))
         if not names:
             raise ValueError("No managed skills to compare")
-        failed = run_live(args.repo_root, "check-skills.ps1", names).returncode != 0 or failed
+        clients = ["chatgpt"] if "agy" in disabled else ["chatgpt", "agy"]
+        payload = {"skills": names, "clients": clients}
+        failed = run_live(args.repo_root, "check-skills.ps1", payload).returncode != 0 or failed
     if args.live:
         failed = live_check(args.repo_root, preferences(args.repo_root)) != 0 or failed
     return int(failed)

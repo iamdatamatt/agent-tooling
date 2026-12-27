@@ -62,6 +62,10 @@ On Windows, replace `.venv/bin/python` with `.venv/Scripts/python.exe`.
 - `python -m tooling hooks {install|uninstall} [--apply]` — Wire `doctor --quiet` into Claude Code `SessionStart` and git `post-merge`/`post-checkout`. Existing custom Git hooks are preserved. Harnesses without hook support get a reminder block in `AGENTS.md` / `GEMINI.md`.
 - `python -m tooling auth google [--account <name>] [--preset ga4_gsc|workspace|all] --client-secrets <file>` — The default `ga4_gsc` grants read-only access to Analytics and Search Console. Choose `workspace` for Workspace access including writes, or `all` for both sets. Signing in again replaces the saved credentials for that account. The names `auto` and `all` are reserved for routing.
 
+If one login needs both services, choose `--preset all` only after reviewing
+the combined access. Otherwise, use distinct `--account` names for
+`--preset ga4_gsc` and `--preset workspace`.
+
 For a shared OAuth registration, set `google_client_id` in the ignored
 `manifest.local.yaml` to the expected client ID. Google sign-in checks the
 client JSON before opening a browser. Doctor checks the saved account files
@@ -84,6 +88,16 @@ or verify the current key against Bing.
 Run the bootstrap script after pulling updates to install required packages. Preview sync before applying it. Reinstall managed hooks with `python -m tooling hooks install --apply` from the activated environment. Custom Git hooks are skipped.
 
 An explicit `--home` selects the target profile even when harness-specific configuration directories are exported. The option works before or after the subcommand. Google login files use `GOOGLE_TOKEN_DIR` from the process environment, then the repository's local `.env`, then the default per-user directory. Relative token directories resolve from the repository root. Keep login files outside shared directories.
+
+A leading `~` in the token directory uses the selected home. Workspace
+resolves that directory once per request and skips invalid discovered account
+folders with a warning. Explicit account lists must be valid. Endpoint,
+method and permission errors leave a failed lookup inconclusive.
+
+Use numeric GA4 property IDs and JSON objects for dimension filters. Realtime
+reports default to `activeUsers` and historical reports to `sessions`.
+Search Console uses Pacific dates, including the end date when only a start
+date is supplied. Rolling Search Console ranges end two days ago.
 
 Rolling reports count both endpoints. A 28-day request covers 28 dates. For more results, pass `nextPageToken` as `page_token` to `ga4_list_properties` (or `--page-token` to the properties CLI), and `nextCursor` as `cursor` to `workspace_list_tools`. Workspace fallback reads return `status: "incomplete"` and `found: null` when an account fails and none succeeds, unless all report absence. For fan-out reads, check each entry in `results` for `ok` and its result or error. Named-account calls return the service result directly in `result` or raise a request error.
 
@@ -180,7 +194,7 @@ Back up both registry YAML files privately. The sibling `skills.lock.yaml` recor
 
 Sync links the verified copies under `~/.agents/skills` and `~/.claude/skills` and adds external directories to an existing Hermes installation. To include named Hermes profiles, add e.g. `hermes_skill_profiles: [research]` in the local manifest. Plugin cache overlap is informational and does not establish activation. Restart clients to reload skills.
 
-Schedule `python -m tooling skills check --report` weekly from this checkout. It checks selected content against upstream HEAD and saves a local report at `~/.local/share/agent-tooling/registry/report.yaml`. Exit codes are 0 for current, 1 for updates and 2 for errors. Doctor flags pending updates and reports older than nine days. Checks never approve revisions or change installed skills.
+Schedule `python -m tooling skills check --report` weekly from this checkout. It checks selected content against upstream HEAD and saves a local report at `~/.local/share/agent-tooling/registry/.check-report.yaml`. Exit codes are 0 for current, 1 for updates and 2 for errors. Doctor checks pending updates per source and flags reports older than nine days. It still reads old reports until the next weekly check. Checks never approve revisions or change installed skills.
 
 ### Check skill discovery and plugin overlap
 
@@ -202,7 +216,7 @@ parity:
 - Run `python -m tooling doctor --live-skills --smoke --verbose` on each host to compare runtime command names to managed skills, then initialize and list tools on local stdio servers. The clients start without model prompts. Antigravity creates an empty ACP session. Cloud permissions, OAuth grants and project-specific context can still differ. Ordinary doctor runs check configuration, extra copies and disabled or duplicate MCPs without launching agent sessions.
 - On Windows, `windows_agy_manifest` adds selected directories to Antigravity's global skills.json during sync. This works when junctions are skipped. Enable it only for sources whose include lists should be managed. Add `hermes_mcp_profiles: [research]` separately to the local manifest to extend the shared MCP set to an existing trusted profile. Keep profile credentials separate.
 - Use exact plugin IDs (`name@marketplace`) in the retired lists after reviewing their other capabilities. Sync disables retired Codex registrations. Doctor reports enabled retired Claude plugins so you can use the vendor CLI to disable them. For Codex plugins in `prefer_local`, sync adds file-specific disable rules for overlaps with locked skills. The plugin connection stays installed. Review previously disabled paths when retiring a registry source. Use retired Hermes prefixes to detect legacy copies like `vendor-example` alongside `example`.
-- For a desktop check, open ChatGPT Settings > Plugins > Skills and Antigravity Plugins > Installed > Skills & Rules. Run `python -m tooling desktop doctor --live-skills` against these English UI panels. This compares labels and the ChatGPT enabled count. Use `desktop backup --live` separately with the three Settings windows open for allowlisted preferences and Claude guidance. These controls can change with app versions. Regular cloud chats have separate skill stores.
+- For a desktop check, open ChatGPT Settings > Plugins > Skills and Antigravity Plugins > Installed > Skills & Rules. Skip the Antigravity panel if `agy` is disabled. Run `python -m tooling desktop doctor --live-skills` against the enabled English UI panels. This compares labels and the ChatGPT enabled count. Use `desktop backup --live` separately with the three Settings windows open for allowlisted preferences and Claude guidance. These controls can change with app versions. Regular cloud chats have separate skill stores.
 
 ## Pull request checks
 

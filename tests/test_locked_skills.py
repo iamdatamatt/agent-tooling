@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 import io
+import threading
 from pathlib import Path
 import tarfile
 import tempfile
@@ -77,6 +79,44 @@ class LockedSkills(unittest.TestCase):
         self.assertTrue(skills.report_issue(self.manifest, self.home))
         self.assertEqual(self.cli("install", "--apply"), 2)
         self.assertFalse(self.root.exists())
+
+    def test_report_source_receipt_survives_weekly_check(self):
+        skills.write(self.home / "skills.yaml", {"report": self.spec})
+        self.assertEqual(self.cli("update", "report", "--revision", self.sha, "--apply"), 0)
+        self.assertEqual(self.cli("install", "--apply"), 0)
+        receipt = self.root.parent / "report.yaml"
+        original = receipt.read_bytes()
+        self.assertIsNone(skills.report_issue(self.manifest, self.home))
+        self.assertEqual(self.cli("check", "--report"), 0)
+        self.assertEqual(receipt.read_bytes(), original)
+        self.assertEqual(self.cli("install", "--apply"), 0)
+
+    def test_concurrent_updates_keep_pins_and_pending_reports_per_source(self):
+        specs = {"first": self.spec, "second": dict(self.spec, include=["two"])}
+        skills.write(self.home / "skills.yaml", specs)
+        barrier = threading.Barrier(2)
+        stage = skills.stage
+
+        def together(*args):
+            value = stage(*args)
+            barrier.wait(timeout=5)
+            return value
+
+        def update(key):
+            return self.cli("update", key, "--revision", self.sha, "--apply")
+
+        with patch.object(skills, "stage", together), ThreadPoolExecutor(2) as pool:
+            self.assertEqual(list(pool.map(update, specs)), [0, 0])
+        self.assertEqual(set(skills.registry(self.manifest)[1]), set(specs))
+        self.sha = "b" * 40
+        self.files.update({"one/SKILL.md": b"changed", "two/SKILL.md": b"changed too"})
+        self.assertEqual(self.cli("check", "--report"), 1)
+        self.assertEqual(update("first"), 0)
+        issue = skills.report_issue(self.manifest, self.home)
+        self.assertIn("second", issue)
+        self.assertNotIn("first", issue)
+        self.assertEqual(update("second"), 0)
+        self.assertIsNone(skills.report_issue(self.manifest, self.home))
 
     def test_invalid_entries(self):
         for name, data in [("one/../../other", b""), ("one/link", None), ("one/C:bad", b"")]:

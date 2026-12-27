@@ -17,7 +17,8 @@ from servers.local_env import load_env_file, token_base_dir
 
 from .manifest import REPO_ROOT, detect_platform, discover_skills, load_manifest, project_python_command, resolve_mcps, resolve_skill_sources, venv_python
 from .preferences import preferences
-from .sync import _fingerprint, instruction_changes, _find_matching_server, _is_link_or_junction, _mcp_matches, _norm_dir, harness_paths, load_sync_state
+from .sync import (_fingerprint, instruction_changes, _find_matching_server, _is_link_or_junction,
+                   _mcp_matches, _norm_dir, external_dirs, harness_paths, load_sync_state)
 
 CACHE_FILE = ".doctor-cache.json"
 FETCH_TTL_SECONDS = 300
@@ -31,7 +32,7 @@ def _skill_git_scope(repo_root: Path, skills: Path) -> str | None:
 
 
 def _git_behind_count(
-    repo_root: Path, cache_path: Path | None = None, cache_key: str = "last_fetch",
+    repo_root: Path, cache_path: Path | None = None,
     *, scope: str | None = None, infos: list[str] | None = None,
 ) -> tuple[bool, int, str]:
     """Return (dirty, commits_behind, note). Uses cached fetch every 5 minutes."""
@@ -46,6 +47,11 @@ def _git_behind_count(
         return result.stdout.strip()
 
     cache = cache_path or repo_root / CACHE_FILE
+    # Plugin paths share one checkout. Never store paths or authenticated URLs.
+    try:
+        cache_key = "fetch:" + _fingerprint([_norm_dir(repo_root), git("remote", "get-url", "origin")])
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return False, 0, "cannot verify Git status or upstream"
     now = time.time()
     try:
         data = json.loads(cache.read_text(encoding="utf-8"))
@@ -91,13 +97,7 @@ def _read_harness_servers(name: str, path: Path) -> tuple[dict[str, Any], set[st
         raise ValueError("Invalid server mapping")
     dirs = None
     if name == "hermes":
-        skills = data.get("skills") or {}
-        if not isinstance(skills, dict):
-            raise ValueError("Invalid skills")
-        paths = skills.get("external_dirs") or []
-        if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
-            raise ValueError("Invalid external directories")
-        dirs = {_norm_dir(p) for p in paths}
+        dirs = {_norm_dir(p) for p in external_dirs(data.get("skills", {}))}
     return servers, dirs
 
 
@@ -135,6 +135,11 @@ def _check_auth(
             if not p.parent.is_symlink() and not p.is_symlink() and p.is_file()
         ]
         if not tokens:
+            if preset == "all":
+                return ("Google OAuth not configured. For a shared login, run `python -m tooling auth google "
+                        "--preset all --client-secrets <path>`. For separate logins, run the same command twice "
+                        "using --preset ga4_gsc --account <data-name> and --preset workspace --account "
+                        "<workspace-name> with distinct names.", None)
             return (f"Google OAuth not configured. Run `python -m tooling auth google "
                     f"--preset {preset} --client-secrets <path>`", None)
         if expected_client:
@@ -276,6 +281,8 @@ def run_doctor(
         except FileNotFoundError:
             if "/" in h_name:
                 issues.append(f"{h_name}: missing profile")
+            elif state.get("managed", {}).get(_fingerprint(_norm_dir(h_path))):
+                issues.append(f"{h_name}: previously managed configuration missing")
             if h_name != "hermes" and verbose:
                 infos.append(f"{h_name}: config not found ({h_path})")
             continue
@@ -333,7 +340,7 @@ def run_doctor(
 
     try:
         prefs = preferences(repo_root)
-        for label, path, update in instruction_changes(paths, manifest, repo_root, plat, prefs, explicit_home):
+        for label, path, _, update in instruction_changes(paths, manifest, repo_root, plat, prefs, explicit_home):
             managed = _fingerprint(str(path)) in state.get("instruction_paths", [])
             if update is not None and (prefs or managed or path.exists()):
                 issues.append(f"{label}: instruction drift ({path})")
@@ -348,9 +355,16 @@ def run_doctor(
         except (OSError, ValueError, TypeError, yaml.YAMLError):
             issues.append("cannot check access defaults")
 
-    # 4. Auth checks (presence only, never print secrets)
+    # 4. Both Google services use the same account directory.
+    google = [name for name, cfg in mcps.items() if cfg.get("auth_check") == "google_oauth"]
     for mcp_name, spec in mcps.items():
-        preset = "workspace" if mcp_name == "google_workspace" else "ga4_gsc"
+        preset = "ga4_gsc"
+        if mcp_name in google:
+            if mcp_name != google[0]:
+                continue
+            if "google_workspace" in google:
+                preset = "all" if len(google) > 1 else "workspace"
+            mcp_name = ", ".join(google)
         err, note = _check_auth(spec.get("auth_check"), env_map, home, repo_root, preset,
                                 manifest.get("google_client_id"))
         if err:
@@ -379,7 +393,10 @@ def run_doctor(
             for key, src in skill_sources.items():
                 if src.get("locked") and _norm_dir(src["path"]) not in dirs:
                     issues.append(f"Hermes/{profile}: missing external_dir for {key}")
-    except (OSError, ValueError, yaml.YAMLError) as exc:
+    except yaml.YAMLError:
+        issues.append("Invalid YAML in the skill registry or profile.")
+        skill_sources = {}
+    except (OSError, ValueError) as exc:
         issues.append(f"Skill registry error: {exc}")
         skill_sources = {}
     cache_file = repo_root / CACHE_FILE
@@ -393,7 +410,6 @@ def run_doctor(
             _s_dirty, s_behind, _s_note = _git_behind_count(
                 src_repo,
                 cache_path=cache_file,
-                cache_key=f"skill_fetch:{src_name}",
                 scope=_skill_git_scope(src_repo, src_path),
                 infos=infos if verbose else None,
             )

@@ -1,4 +1,7 @@
 import json
+import os
+import sys
+import time
 from pathlib import Path
 import tempfile
 import tomllib
@@ -44,6 +47,31 @@ class Parity(unittest.TestCase):
         self.assertEqual(doc["skills"]["config"], [{"path": str(folder / "shared/SKILL.md"), "enabled": False}])
         self.skill(self.path.parent / "plugins/cache/market/app/v2/skills", "shared")
         self.assertEqual(len(parity.plugin_rules(*args)), 1)
+
+    def test_preference_does_not_hide_an_unlocked_duplicate(self):
+        self.path.write_text('[plugins."app@market"]\nenabled = true\n')
+        self.skill(self.path.parent / "plugins/cache/market/app/v1/skills", "shared")
+        self.sources["test"]["locked"] = False
+        args = self.home, self.paths, self.cfg, self.sources
+        self.assertEqual(parity.issues(*args), ["Codex enabled plugin app@market has cached overlap: shared"])
+        self.sources["test"]["locked"] = True
+        parity.plugin_rules(*args, apply=True)
+        self.assertEqual(parity.issues(*args), [])
+
+    @unittest.skipIf(os.name == "nt", "POSIX process groups")
+    def test_probe_enforces_deadline_with_stuck_or_orphaned_pipe(self):
+        stubborn = "import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); time.sleep(8)"
+        for program in [stubborn, f"import subprocess,sys; subprocess.Popen([sys.executable,'-c',{stubborn!r}])"]:
+            start = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                parity.probe([sys.executable, "-c", program], [({}, lambda r: True)], self.home, timeout=0.5)
+            self.assertLess(time.monotonic() - start, 4)
+
+    def test_probe_returns_a_matching_response(self):
+        code = "import sys; input(); print('{}',flush=True); input(); print('{\"ok\":1}',flush=True)"
+        result = parity.probe([sys.executable, "-c", code], [({}, lambda r: True), ({}, lambda r: r.get("ok"))],
+                              self.home, timeout=5)
+        self.assertEqual(result, {"ok": 1})
 
     def test_reactivation_and_shadowing(self):
         path = self.home / ".claude/settings.json"
