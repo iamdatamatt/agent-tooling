@@ -23,7 +23,17 @@ CACHE_FILE = ".doctor-cache.json"
 FETCH_TTL_SECONDS = 300
 
 
-def _git_behind_count(repo_root: Path, cache_path: Path | None = None, cache_key: str = "last_fetch") -> tuple[bool, int, str]:
+def _skill_git_scope(repo_root: Path, skills: Path) -> str | None:
+    """Include sibling scripts and templates for plugins/<name>/skills installs."""
+    if skills.name == "skills" and skills.parent.parent == repo_root / "plugins":
+        return skills.parent.relative_to(repo_root).as_posix()
+    return None
+
+
+def _git_behind_count(
+    repo_root: Path, cache_path: Path | None = None, cache_key: str = "last_fetch",
+    *, scope: str | None = None, infos: list[str] | None = None,
+) -> tuple[bool, int, str]:
     """Return (dirty, commits_behind, note). Uses cached fetch every 5 minutes."""
     if not (repo_root / ".git").exists():
         return False, 0, "not a git repo"
@@ -45,7 +55,8 @@ def _git_behind_count(repo_root: Path, cache_path: Path | None = None, cache_key
 
     dirty = False
     try:
-        dirty = bool(git("status", "--porcelain"))
+        paths = ("--", f":(literal){scope}") if scope else ()
+        dirty = bool(git("status", "--porcelain", *paths))
         if not 0 <= now - last_fetch <= FETCH_TTL_SECONDS:
             git("fetch", "--quiet", "origin")
             data[cache_key] = now
@@ -53,7 +64,15 @@ def _git_behind_count(repo_root: Path, cache_path: Path | None = None, cache_key
                 cache.write_text(json.dumps(data), encoding="utf-8")
             except OSError:
                 pass  # The next check can fetch again.
-        return dirty, int(git("rev-list", "--count", "HEAD..@{u}")), ""
+        behind = int(git("rev-list", "--count", "HEAD..@{u}", *paths))
+        if scope and infos is not None:
+            try:
+                status = "uncommitted changes" if git("status", "--porcelain") else "clean"
+                total = int(git("rev-list", "--count", "HEAD..@{u}"))
+                infos.append(f"{scope}: {behind} incoming commit(s), full repo: {total} behind upstream, {status}")
+            except (subprocess.SubprocessError, OSError, ValueError):
+                infos.append(f"{scope}: full repository status unavailable")
+        return dirty, behind, ""
     except (subprocess.SubprocessError, OSError, ValueError):
         return dirty, 0, "cannot verify Git status or upstream"
 
@@ -375,6 +394,8 @@ def run_doctor(
                 src_repo,
                 cache_path=cache_file,
                 cache_key=f"skill_fetch:{src_name}",
+                scope=_skill_git_scope(src_repo, src_path),
+                infos=infos if verbose else None,
             )
             if _s_dirty:
                 issues.append(f"skill_source `{src_name}`: uncommitted changes")
