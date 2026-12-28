@@ -170,6 +170,20 @@ def _check_auth(
         if not val:
             return f"missing {var} in env or .env", None
         return None, None
+    if auth_spec == "slack_oauth":
+        from servers.slack_credentials import HINT, token_path
+
+        try:
+            path = token_path(home)
+            if not path.is_symlink() and not path.parent.is_symlink():
+                grant = json.loads(path.read_text(encoding="utf-8"))
+                if (grant.get("access_token") and grant.get("team") and grant.get("user")
+                        and (grant.get("expires", float("inf")) > time.time() or
+                             (grant.get("refresh_token") and grant.get("client_secret")))):
+                    return None, "Slack grant present (offline check)"
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        return HINT, None
     if auth_spec == "google_oauth":
         base = token_base_dir(repo_root, home)
         tokens = [

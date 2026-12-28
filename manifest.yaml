@@ -27,6 +27,13 @@ mcp_servers:
     enabled: true
     description: Chrome extension with manual tab approval for authorized live walkthroughs.
 
+  slack_workspace:
+    transport: stdio
+    script: servers/slack_mcp.py
+    enabled: true
+    description: Read-only Slack search, channel and thread reads, and message permalinks.
+    auth_check: slack_oauth
+
   google_data:
     transport: stdio
     script: servers/google_data_mcp.py
