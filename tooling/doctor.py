@@ -46,12 +46,20 @@ def _git_behind_count(
         )
         return result.stdout.strip()
 
+    def failure(step: str, exc: Exception) -> str:
+        # Git stderr can contain authenticated URLs.
+        if isinstance(exc, subprocess.TimeoutExpired):
+            return f"{step} timed out after 3 seconds"
+        if isinstance(exc, subprocess.CalledProcessError):
+            return f"{step} failed (Git exit {exc.returncode})"
+        return f"{step} failed ({type(exc).__name__})"
+
     cache = cache_path or repo_root / CACHE_FILE
     # Plugin paths share one checkout. Never store paths or authenticated URLs.
     try:
         cache_key = "fetch:" + _fingerprint([_norm_dir(repo_root), git("remote", "get-url", "origin")])
-    except (subprocess.SubprocessError, OSError, ValueError):
-        return False, 0, "cannot verify Git status or upstream"
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        return False, 0, failure("Git origin lookup", exc)
     now = time.time()
     try:
         data = json.loads(cache.read_text(encoding="utf-8"))
@@ -60,27 +68,61 @@ def _git_behind_count(
         data, last_fetch = {}, 0.0
 
     dirty = False
+    step = "Git status"
     try:
         paths = ("--", f":(literal){scope}") if scope else ()
         dirty = bool(git("status", "--porcelain", *paths))
         if not 0 <= now - last_fetch <= FETCH_TTL_SECONDS:
+            step = "Git fetch origin"
             git("fetch", "--quiet", "origin")
             data[cache_key] = now
             try:
                 cache.write_text(json.dumps(data), encoding="utf-8")
             except OSError:
                 pass  # The next check can fetch again.
-        behind = int(git("rev-list", "--count", "HEAD..@{u}", *paths))
+        target = "@{u}"
+        label = "upstream"
+        step = "Git upstream comparison"
+        try:
+            behind = int(git("rev-list", "--count", f"HEAD..{target}", *paths))
+        except subprocess.CalledProcessError:
+            if not scope:
+                raise
+            # Only substitute main for a configured remote ref that is gone.
+            step = "Git current branch lookup"
+            branch = git("symbolic-ref", "HEAD")
+            step = "Git upstream lookup"
+            upstream = git("for-each-ref", "--format=%(upstream)", branch)
+            if not upstream:
+                return dirty, 0, "current branch has no configured upstream"
+            if not upstream.startswith("refs/remotes/origin/"):
+                step = "Git upstream comparison"
+                raise
+            step = "Git upstream ref check"
+            try:
+                git("show-ref", "--verify", "--quiet", upstream)
+            except subprocess.CalledProcessError as exc:
+                if exc.returncode != 1:
+                    raise
+            else:
+                step = "Git upstream comparison"
+                raise
+            target = "refs/remotes/origin/main"
+            label = "origin/main"
+            step = "Git origin/main comparison after upstream disappeared"
+            behind = int(git("rev-list", "--count", f"HEAD..{target}", *paths))
+            if infos is not None:
+                infos.append(f"{scope}: tracked branch is gone, comparing against {label}")
         if scope and infos is not None:
             try:
                 status = "uncommitted changes" if git("status", "--porcelain") else "clean"
-                total = int(git("rev-list", "--count", "HEAD..@{u}"))
-                infos.append(f"{scope}: {behind} incoming commit(s), full repo: {total} behind upstream, {status}")
+                total = int(git("rev-list", "--count", f"HEAD..{target}"))
+                infos.append(f"{scope}: {behind} incoming commit(s), full repo: {total} behind {label}, {status}")
             except (subprocess.SubprocessError, OSError, ValueError):
                 infos.append(f"{scope}: full repository status unavailable")
         return dirty, behind, ""
-    except (subprocess.SubprocessError, OSError, ValueError):
-        return dirty, 0, "cannot verify Git status or upstream"
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        return dirty, 0, failure(step, exc)
 
 
 def _read_harness_servers(name: str, path: Path) -> tuple[dict[str, Any], set[str] | None]:
@@ -418,7 +460,7 @@ def run_doctor(
             if _s_note and _s_note != "not a git repo":
                 issues.append(f"skill_source `{src_name}`: {_s_note}")
             if s_behind > 0:
-                issues.append(f"skill_source `{src_name}`: {s_behind} commit(s) behind origin (git pull)")
+                issues.append(f"skill_source `{src_name}`: {s_behind} incoming commit(s)")
         skills = discover_skills(src)
         for target_dir in src["targets"]:
             for skill_name, skill_dir in skills:

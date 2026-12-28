@@ -274,6 +274,21 @@ class CliRegressionTests(unittest.TestCase):
         (skills / "local.md").write_text("local")
         self.assertEqual(_git_behind_count(self.repo, cache, scope=scope), (True, 1, ""))
 
+        # A pruned tracking branch should still expose incoming plugin changes.
+        git("fetch", "origin")
+        git("branch", "--set-upstream-to=origin/installed")
+        self.assertEqual(_git_behind_count(self.repo, cache, scope=scope), (True, 0, ""))
+        git("branch", "-dr", "origin/installed")
+        infos.clear()
+        self.assertEqual(_git_behind_count(self.repo, cache, scope=scope, infos=infos), (True, 1, ""))
+        self.assertIn("comparing against origin/main", infos[0])
+        self.assertIn("2 behind origin/main", infos[1])
+        self.assertIn("upstream comparison failed", _git_behind_count(self.repo, cache)[2])
+        git("branch", "-dr", "origin/main")
+        self.assertIn("origin/main comparison", _git_behind_count(self.repo, cache, scope=scope)[2])
+        git("branch", "--unset-upstream")
+        self.assertIn("no configured upstream", _git_behind_count(self.repo, cache, scope=scope)[2])
+
     def test_git_fetch_retries_failure_then_caches_success(self) -> None:
         (self.repo / ".git").mkdir()
         fetches = []
@@ -289,7 +304,8 @@ class CliRegressionTests(unittest.TestCase):
 
         with patch("tooling.doctor.subprocess.run", side_effect=fake_git):
             for expected in (1, 2, 2):
-                _git_behind_count(self.repo)
+                note = _git_behind_count(self.repo, scope="plugins/example")[2]
+                self.assertEqual(note, "Git fetch origin failed (Git exit 1)" if expected == 1 else "")
                 self.assertEqual(len(fetches), expected)
 
     def test_plugin_fetch_cache_tracks_checkout_and_remote(self):

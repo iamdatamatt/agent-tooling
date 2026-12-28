@@ -19,7 +19,9 @@ One canonical `manifest.yaml` for shared MCP servers and CLI instructions, synce
 
 For skill sources at `plugins/<name>/skills`, doctor checks incoming commits
 and uncommitted changes across the whole plugin, including scripts and
-templates. Use `doctor --verbose` to see the full repository status too.
+templates. If the configured upstream on origin is gone, doctor compares
+the plugin against `origin/main`. Use `doctor --verbose` to see the fallback
+and full repository status. Fetch failures still trigger a warning.
 Agent tooling and other skill source layouts keep repository-wide checks.
 
 ## Quick start (new machine: macOS, Linux, WSL, or Windows)
