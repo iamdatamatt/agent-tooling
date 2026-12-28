@@ -2,6 +2,8 @@
 
 ## Add a new MCP server
 
+For Slack, use the [shared read-only connection](slack.md) and authorize it once per OS environment.
+
 1. For a shared server, add it under `mcp_servers:` in `manifest.yaml`. For a personal/machine-only server, add it to `manifest.local.yaml` (gitignored). Sync rejects settings it does not support, such as `env` and `headers`. Add those to the client's own entry after syncing, which keeps them, or read secrets from `.env`.
 2. Preview and apply:
    ```bash

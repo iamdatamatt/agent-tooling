@@ -47,6 +47,8 @@ def main(argv: list[str] | None = None) -> int:
 
     a = sub.add_parser("auth", parents=[common], help="Authenticate local data sources.")
     asub = a.add_subparsers(dest="provider", required=True)
+    slack = asub.add_parser("slack", help="Authorize read-only Slack access for this OS user.")
+    slack.add_argument("--private", action="store_true", help="Include accessible private channels.")
     asub.add_parser("bing", help="Verify the Bing key or enter it privately in Terminal.")
     ag = asub.add_parser("google", parents=[common], help="Run Google OAuth flow for GA4/GSC and/or Workspace MCP.")
     ag.add_argument("--account", default="workspace")
@@ -68,6 +70,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # Child parsers must not replace options already parsed on the parent.
     if args.cmd == "auth" and (hasattr(args, "home") or hasattr(args, "repo_root")):
+        if args.provider == "slack":
+            ap.error("Slack sign-in uses the current user's home.")
         if args.provider == "bing":
             ap.error("Bing setup uses the current tooling checkout.")
         ap.error("For Google sign-in, set GOOGLE_TOKEN_DIR to select the account directory.")
@@ -172,6 +176,11 @@ def main(argv: list[str] | None = None) -> int:
             live_mcps=args.live_mcps,
         )
     if args.cmd == "auth":
+        if args.provider == "slack":
+            from .slack import run_auth_slack
+
+            return run_auth_slack(args.private)
+
         from .auth import run_auth_bing, run_auth_google
 
         if args.provider == "bing":

@@ -1,0 +1,10 @@
+display_information:
+  name: Agent Tooling Reader
+  description: Search public Slack messages and read threads from local agent clients.
+oauth_config:
+  redirect_urls:
+    - http://127.0.0.1
+  scopes:
+    user:
+      - channels:history
+      - search:read.public
