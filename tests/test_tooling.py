@@ -13,6 +13,8 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
+import yaml
+
 from tooling.doctor import _check_cli_entry, run_doctor
 from tooling.hooks import run_hooks
 from tooling.manifest import detect_platform, load_manifest, resolve_mcps, venv_python
@@ -170,6 +172,20 @@ mcp_servers:
         settings_after = json.loads((self.home / ".claude" / "settings.json").read_text(encoding="utf-8"))
         self.assertEqual(len(settings_after["hooks"]["SessionStart"]), 0)
         self.assertFalse(post_merge.exists())
+
+    def test_shared_siponefive_sync(self):
+        shared = Path(__file__).resolve().parents[1] / "manifest.yaml"
+        server = yaml.safe_load(shared.read_text(encoding="utf-8"))["mcp_servers"]["siponefive"]
+        (self.repo / "manifest.yaml").write_text(
+            yaml.safe_dump({"mcp_servers": {"siponefive": server}}), encoding="utf-8"
+        )
+        config = hermes_config_path(self.home, "win")
+        config.parent.mkdir(parents=True)
+        config.write_text("{}\n", encoding="utf-8")
+        with redirect_stdout(StringIO()):
+            run_sync(repo_root=self.repo, plat="win", home=self.home, apply=True, skip_instructions=True)
+        servers = yaml.safe_load(config.read_text(encoding="utf-8"))["mcp_servers"]
+        self.assertEqual(servers["siponefive"], {"url": "https://siponefive.com/mcp", "enabled": True})
 
     def test_http_mcp_sync_idempotent_and_url_alias(self) -> None:
         (self.repo / "manifest.yaml").write_text(
