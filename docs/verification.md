@@ -23,6 +23,11 @@ first inventory page. A partial page fails verification. Claude's text output
 can vary by version, language and workspace trust. Unknown states remain
 unverified. Do not change trust just to make a check pass.
 
+[SIP.ONE.FIVE](https://siponefive.com/mcp) provides public coffee ratings
+and reviews without a login. After sync, run `hermes mcp test siponefive`
+to check the connection. In a fresh session, ask for the top three cold
+brews in Franklin with review links.
+
 X Docs uses the shared `x-docs` HTTP registration. Codex's `node_repl`
 is listed under `codex_app_managed_mcps`. Doctor identifies active entries
 by name and excludes them from sharing suggestions in Codex only. This is

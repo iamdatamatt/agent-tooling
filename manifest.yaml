@@ -7,6 +7,12 @@ version: 1
 codex_app_managed_mcps: [node_repl]
 
 mcp_servers:
+  siponefive:
+    transport: http
+    url: https://siponefive.com/mcp
+    enabled: true
+    description: Read-only Nashville-area coffee shop ratings and reviews.
+
   x-docs:
     transport: http
     url: https://docs.x.com/mcp
