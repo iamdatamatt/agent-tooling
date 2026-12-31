@@ -267,3 +267,10 @@ class RepositoryUpdates(unittest.TestCase):
         self.commit(self.live, "mine")
         self.assertIn("diverged", preflight.fast_forward(self.live, self.origin))
         self.assertFalse((self.live / "next").exists())
+
+    def test_unpublished_settings_do_not_become_approved_inputs(self):
+        path = self.live / "start"
+        preflight.check_reviewed(path)
+        path.write_text("unreviewed")
+        with self.assertRaises(ValueError):
+            preflight.check_reviewed(path)

@@ -15,7 +15,7 @@ from filelock import FileLock, Timeout
 
 from . import skills, sync
 from .doctor import FETCH_TTL_SECONDS, _git_behind_count, _skill_git_scope, run_doctor
-from .manifest import detect_platform, load_manifest, local_settings, resolve_skill_sources
+from .manifest import _find_git_root, detect_platform, load_manifest, local_settings, resolve_skill_sources
 from .preferences import preferences, snapshot
 
 DAY = 86400
@@ -108,10 +108,24 @@ def refresh_git(root, policy, manifest, home, plat, preview, changes, issues):
                 issues.append(f"Review {name} with tooling doctor")
 
 
+def check_reviewed(path):
+    """A developer may be editing the shared settings checkout on either host."""
+    root = _find_git_root(path.parent)
+    if not root:
+        return
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
+    ref = "refs/remotes/origin/main:" + path.relative_to(root).as_posix()
+    original = subprocess.run(["git", "cat-file", "blob", ref], cwd=root, env=env, check=True,
+                              timeout=5, stdin=subprocess.DEVNULL, capture_output=True).stdout
+    if original.replace(b"\r\n", b"\n") != path.read_bytes().replace(b"\r\n", b"\n"):
+        raise ValueError("Review local settings edits before applying them")
+
+
 def pins_to_install(manifest, home):
     if not manifest.get("skill_registry"):
         return []
-    specs, pins, _ = skills.registry(manifest)
+    specs, pins, lock = skills.registry(manifest)
     needed = []
     for key, pin in pins.items():
         path = skills.base(home) / key
@@ -124,6 +138,9 @@ def pins_to_install(manifest, home):
                     or not installed.keys() <= pin["hashes"].keys()):
                 raise ValueError("Edited or retired skills")
         needed.append((key, specs[key], pin))
+    if needed:
+        check_reviewed(Path(manifest["skill_registry"]).expanduser())
+        check_reviewed(lock)
     return needed
 
 
@@ -154,6 +171,8 @@ def repair(root, manifest, home, plat, preview, changes, issues):
             continue
         safe.append(change)
     if safe:
+        if prefs:
+            check_reviewed(Path(local_settings(root)["preferences_file"]).expanduser())
         if not preview:
             if prefs:
                 snapshot(home or Path.home(), prefs)

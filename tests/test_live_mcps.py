@@ -37,14 +37,15 @@ class LiveMcpTests(unittest.TestCase):
         run.return_value.stdout = (
             "unexpected private text: message - unexpected output\n"
             "local: private command - ✔ Connected\n"
+            "windows: private command - √ Connected\n"
             "remote: private URL - ! Needs authentication\n"
             "skipped: private command - Not checked (folder not trusted)\n"
             "unknown: private URL - unexpected output\n"
         )
-        names = ("local", "remote", "skipped", "unknown")
+        names = ("local", "windows", "remote", "skipped", "unknown")
         failed, notes = check("claude", dict(zip(names, names)), Path.home())
         self.assertEqual(len(failed), 3)
-        self.assertIn("1/4", notes[0])
+        self.assertIn("2/5", notes[0])
         self.assertNotIn("private", str(failed + notes))
 
     def test_mac_desktop_summary_only_includes_local_names(self):
