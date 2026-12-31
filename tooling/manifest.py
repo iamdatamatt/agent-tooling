@@ -66,19 +66,24 @@ def _validate_servers(servers: Any) -> None:
             raise ValueError(f"Expected a boolean enabled flag for {name}.")
 
 
+def local_settings(repo_root: Path) -> dict[str, Any]:
+    path = repo_root / "manifest.local.yaml"
+    data = parse_yaml(path.read_text(encoding="utf-8"), path.name) if path.exists() else None
+    if data is not None and not isinstance(data, dict):
+        raise ValueError("Expected local manifest settings.")
+    return data or {}
+
+
 def load_manifest(repo_root: Path = REPO_ROOT, *, pruning: bool = False) -> dict[str, Any]:
     base_path = repo_root / "manifest.yaml"
     data = parse_yaml(base_path.read_text(encoding="utf-8"), base_path.name)
     if not isinstance(data, dict) or (pruning and "mcp_servers" not in data):
         raise ValueError("Expected a base manifest with an explicit mcp_servers mapping before pruning.")
     _validate_servers(data.get("mcp_servers", {}))
-    local_path = repo_root / "manifest.local.yaml"
-    if local_path.exists():
-        local_data = parse_yaml(local_path.read_text(encoding="utf-8"), local_path.name)
-        if local_data is None:
-            local_data = {}
-        if not isinstance(local_data, dict):
-            raise ValueError("Expected local manifest settings.")
+    # Only a machine owner can opt into unattended writes.
+    data.pop("preflight", None)
+    local_data = local_settings(repo_root)
+    if local_data:
         if local_data.get("mcp_servers") is None:
             local_data.pop("mcp_servers", None)
         _validate_servers(local_data.get("mcp_servers", {}))

@@ -50,7 +50,7 @@ def claude_status(home: Path) -> dict[str, str]:
         detail = rest.rsplit(" - ", 1)[1].strip()
         if name in statuses:
             status = "ambiguous registration"
-        elif detail in ("✔ Connected", "✓ Connected", "Connected"):
+        elif detail in ("✔ Connected", "✓ Connected", "√ Connected", "Connected"):
             status = "connected"
         elif "Needs authentication" in detail:
             status = "authentication required"

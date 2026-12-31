@@ -88,6 +88,51 @@ review. A successful configuration check can still leave a provider signed out.
 Run `python -m tooling auth bing` in a terminal to enter a key privately
 or verify the current key against Bing.
 
+## Quiet startup updates
+
+Opt in on each machine using the `preflight` example in
+`manifest.local.yaml.example`. Without local opt-in, preflight delegates to
+doctor. Only list checkouts whose main branch you trust to run code on this
+machine. Use the exact credential-free origin and an absolute path or `.`
+for this checkout. Leave development checkouts off the list.
+
+After reviewing each preview, run the following from the activated environment.
+
+```sh
+python -m tooling hooks install
+python -m tooling hooks install --apply
+python -m tooling sync
+python -m tooling sync --apply
+python -m tooling preflight --preview
+python -m tooling preflight --wait --quiet
+```
+
+Review the command in Codex `/hooks` once per installation. Untrusted hooks
+are skipped. Codex and Claude Code use SessionStart at startup, resume and
+fork. Other managed clients use a written reminder. Git hooks stay diagnostic.
+Run hooks install and sync again after disabling preflight to restore the
+warning-only setup.
+
+- `preflight --quiet` checks local credentials and settings, repairs missing
+  links and refreshes unchanged instruction blocks recorded by an explicit
+  sync. Edited blocks, foreign links, dependencies, access changes and MCP
+  registrations need review. Existing backups and file locks still apply.
+- A background process checks for incoming changes at most every five minutes
+  under normal conditions. It only fast-forwards clean main checkouts tracking
+  the expected origin/main. It installs approved pins from the local registry
+  after verifying hashes and previous receipts. It never advances pins.
+  Failures appear at the next start and retries back off to an hour.
+- The default weekly check reports candidates once per report. Choose
+  `report: scheduled` for an existing weekly writer with a nine-day fallback.
+  On a second host use `report: shared` and link its registry
+  `.check-report.yaml` to the writer's file of the same name. Keep any legacy
+  `report.yaml` receipt. Only one host should update a shared settings checkout.
+- Successful runs stay quiet. Inspect `.preflight/updates.log` locally or
+  set `notify: true` for an update message. `--preview` uses existing Git refs
+  and makes no changes. Use `--wait` before launching a client when the first
+  prompt needs current files. Background changes may require a fresh session.
+  The local check cannot prove a saved OAuth grant still works.
+
 ## Updating an installation
 
 Run the bootstrap script after pulling updates to install required packages. Preview sync before applying it. Reinstall managed hooks with `python -m tooling hooks install --apply` from the activated environment. Custom Git hooks are skipped.

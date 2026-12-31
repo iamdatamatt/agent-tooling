@@ -6,6 +6,7 @@ manifest.local.yaml
 .sync-state.json
 .sync-state.json.lock
 .doctor-cache.json
+.preflight/
 
 # Credentials & tokens
 *token*.json

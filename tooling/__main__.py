@@ -45,6 +45,14 @@ def main(argv: list[str] | None = None) -> int:
                    help="Check managed servers through a native client. May start local servers and contact providers.")
     d.add_argument("--smoke", action="store_true", help="Run stdio initialize + tools/list checks.")
 
+    p = sub.add_parser("preflight", parents=[common], help="Run locally approved startup maintenance.")
+    p.add_argument("--quiet", action="store_true", help="Only report issues requiring attention.")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--preview", action="store_true", help="Preview using local files and existing Git refs.")
+    mode.add_argument("--wait", action="store_true", help="Finish maintenance before returning.")
+    mode.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--hook", choices=("codex", "claude"), help=argparse.SUPPRESS)
+
     a = sub.add_parser("auth", parents=[common], help="Authenticate local data sources.")
     asub = a.add_subparsers(dest="provider", required=True)
     slack = asub.add_parser("slack", help="Authorize read-only Slack access for this OS user.")
@@ -81,6 +89,10 @@ def main(argv: list[str] | None = None) -> int:
         args.home = args.home.expanduser().resolve()
     args.platform = getattr(args, "platform", None)
 
+    if args.cmd == "preflight":
+        from .preflight import run
+
+        return run(args)
     if args.cmd == "skills":
         import subprocess
         import yaml
