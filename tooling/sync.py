@@ -368,13 +368,19 @@ def sync_mcp_file(
     return actions
 
 
+def startup_instruction(manifest: dict[str, Any], repo_root: Path, plat: str) -> str:
+    command = "preflight" if manifest.get("preflight", {}).get("enabled") is True else "doctor"
+    return (f"Before starting work, check drift with `{project_python_command(plat)} -m tooling {command} --quiet` "
+            f"from `{repo_root}` and surface any warnings.")
+
+
 def build_instructions_block(manifest: dict[str, Any], repo_root: Path = REPO_ROOT, plat: str | None = None) -> str:
     clis = (manifest.get("instructions") or {}).get("clis") or []
     lines = [
         MARKER_START,
         "## Agent Tooling",
         "",
-        f"Before starting work, check drift with `{project_python_command(plat or detect_platform())} -m tooling doctor --quiet` from `{repo_root}` and surface any warnings.",
+        startup_instruction(manifest, repo_root, plat or detect_platform()),
         "",
         "Installed CLI conventions:",
     ]
@@ -399,6 +405,21 @@ def upsert_marked_block(existing: str, block: str) -> str:
 InstructionChange = tuple[str, Path, bytes | None, str | None]
 
 
+def block_hash(text: str) -> str | None:
+    text = text.replace("\r\n", "\n")
+    start, end = text.find(MARKER_START), text.find(MARKER_END)
+    if start < 0 or end < start:
+        return None
+    return _fingerprint(text[start:end + len(MARKER_END)])
+
+
+def remember_blocks(state: dict, changes: list[InstructionChange]) -> None:
+    for _, path, original, update in changes:
+        value = block_hash(update or (original or b"").decode("utf-8"))
+        if value:
+            state.setdefault("instruction_blocks", {})[_fingerprint(str(path))] = value
+
+
 def instruction_changes(
     paths: dict[str, Path], manifest: dict[str, Any], repo_root: Path, plat: str,
     prefs: dict[str, str], home: Path | None,
@@ -414,12 +435,26 @@ def instruction_changes(
         claude_dir / "CLAUDE.md": ("Claude", block),
         paths["agy"].parent.parent / "GEMINI.md": ("Agy", block),
     }
+    if manifest.get("preflight", {}).get("enabled") is True:
+        from .hooks import has_hook, preflight_command
+
+        for path, (label, _) in list(targets.items()):
+            client = label.lower()
+            if client == "agy":
+                continue
+            config = path.with_name("hooks.json" if client == "codex" else "settings.json")
+            if has_hook(config, preflight_command(repo_root, plat, client)):
+                reminder = "Tooling runs at session start. Surface any warnings that require action."
+                targets[path] = (label, block.replace(startup_instruction(manifest, repo_root, plat), reminder, 1))
     hermes = paths["hermes"].parent
     disabled = manifest.get("disabled_clients", [])
     if prefs and "hermes" not in disabled:
         for soul in [hermes / "SOUL.md", *sorted((hermes / "profiles").glob("*/SOUL.md"))]:
             if soul.is_file() and not soul.is_symlink() and soul.resolve().is_relative_to(hermes.resolve()):
-                targets[soul] = ("Hermes", f"{MARKER_START}\n{render(prefs, 'agents')}\n{MARKER_END}\n")
+                reminder = ""
+                if manifest.get("preflight", {}).get("enabled") is True:
+                    reminder = startup_instruction(manifest, repo_root, plat) + "\n\n"
+                targets[soul] = ("Hermes", f"{MARKER_START}\n{reminder}{render(prefs, 'agents')}\n{MARKER_END}\n")
     changes = []
     for path, (label, content) in targets.items():
         if label.lower() in disabled:
@@ -575,6 +610,7 @@ def sync_skill_sources(
     skill_sources: dict[str, dict[str, Any]],
     plat: str,
     apply: bool,
+    *, missing_only: bool = False,
 ) -> tuple[list[str], bool]:
     actions: list[str] = []
     pending: dict[Path, dict[Path, str]] = {}
@@ -610,7 +646,7 @@ def sync_skill_sources(
             if dst.resolve() == skill_dir:
                 actions.append(f"[Skills:{name}] SKIP   {dst} (in sync)")
                 continue
-            if skill_sources[name].get("locked"):
+            if missing_only or skill_sources[name].get("locked"):
                 actions.append(f"[Skills:{name}] CONFLICT {dst} (foreign link)")
                 complete = False
                 continue
@@ -693,6 +729,7 @@ def _sync(repo_root: Path, plat: str, home: Path | None, apply: bool, prune: boo
             lines.append("")
             lines.extend(sync_instructions(changes, apply))
             if apply:
+                remember_blocks(state, changes)
                 state["instruction_paths"] = sorted(set(state.get("instruction_paths", [])) |
                                                     {_fingerprint(str(path)) for _, path, _, _ in changes})
         if complete:

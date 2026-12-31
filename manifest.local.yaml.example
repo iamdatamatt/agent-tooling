@@ -1,6 +1,18 @@
 # Copy to manifest.local.yaml (gitignored) for personal or machine-only MCPs.
 # Entries here merge on top of manifest.yaml.
 
+# Optional unattended updates. Trust only repositories whose main branch
+# you would run locally. Omit repositories to leave checkouts untouched.
+# preflight:
+#   enabled: true
+#   notify: false
+#   report: auto  # auto (weekly), scheduled (catch up after 9 days), shared (reader)
+#   repositories:
+#     - path: .
+#       origin: https://github.com/example/agent-tooling.git
+#     - path: /absolute/path/to/private-settings
+#       origin: https://github.com/example/private-settings.git
+
 # mcp_servers:
   # Example remote OAuth MCPs:
   # openseo:

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .desktop import settings_files
-from .manifest import REPO_ROOT, detect_platform, venv_python
+from .manifest import REPO_ROOT, detect_platform, local_settings, venv_python
 from .sync import read_file, replace_file
 
 
@@ -17,16 +17,16 @@ def _shell_path(path: Path) -> str:
     return f'"{text}"'
 
 
-def _claude_hook_command(repo_root: Path, plat: str) -> str:
+def _claude_hook_command(repo_root: Path, plat: str, command: str = "doctor --quiet") -> str:
     # Drift is a warning. Claude Code labels any nonzero exit as a failed hook.
     py = venv_python(repo_root, plat)
     if plat == "win":
         # Ignore main()'s status here because `|| true` depends on the Windows shell.
         return (
             f'"{py}" -I -c "import sys; sys.path.insert(0, sys.argv.pop(1)); '
-            f'from tooling.__main__ import main; main()" "{repo_root}" doctor --quiet'
+            f'from tooling.__main__ import main; main()" "{repo_root}" {command}'
         )
-    return f'PYTHONPATH={_shell_path(repo_root)} {_shell_path(py)} -P -m tooling doctor --quiet || true'
+    return f'PYTHONPATH={_shell_path(repo_root)} {_shell_path(py)} -P -m tooling {command} || true'
 
 
 def _legacy_commands(repo_root: Path, plat: str) -> set[str]:
@@ -47,6 +47,17 @@ def _legacy_commands(repo_root: Path, plat: str) -> set[str]:
         f'PYTHONPATH="{repo_root}" "{py}" -m tooling doctor --quiet',
         f'PYTHONPATH={_shell_path(repo_root)} {_shell_path(py)} -P -m tooling doctor --quiet',
     }
+
+
+def preflight_command(repo_root: Path, plat: str, client: str) -> str:
+    return _claude_hook_command(repo_root, plat, f"preflight --quiet --hook {client}")
+
+
+def has_hook(path: Path, command: str) -> bool:
+    if not path.is_file():
+        return False
+    groups = json.loads(path.read_text(encoding="utf-8").strip() or "{}").get("hooks", {}).get("SessionStart", [])
+    return _without_managed_actions(groups, {command}) != groups
 
 
 def _without_managed_actions(entries: list[Any], commands: set[str]) -> list[Any]:
@@ -77,20 +88,31 @@ def run_hooks(
     mode = "APPLY" if apply else "DRY-RUN"
     print(f"=== Agent Tooling Hooks ({action}, {mode}) ===")
 
-    claude_settings = settings_files(home, plat)["claude"]
-    hook_cmd = _claude_hook_command(repo_root, plat)
-    original, raw = read_file(claude_settings)
-    data = json.loads(raw) if raw.strip() else {}
-    hooks = data.setdefault("hooks", {})
-    session_start = hooks.get("SessionStart", [])
-    filtered = _without_managed_actions(session_start, {hook_cmd} | _legacy_commands(repo_root, plat))
-    if action == "install":
-        filtered.append({"hooks": [{"type": "command", "command": hook_cmd}]})
-    if filtered != session_start:
-        print(f"[Claude Hook] {mode} {action} SessionStart -> {claude_settings}")
-        if apply:
-            hooks["SessionStart"] = filtered
-            replace_file(claude_settings, original, json.dumps(data, indent=2) + "\n")
+    files = settings_files(home, plat)
+    enabled = local_settings(repo_root).get("preflight", {}).get("enabled") is True
+    for client, path in (("claude", files["claude"]), ("codex", files["codex"].with_name("hooks.json"))):
+        original, raw = read_file(path)
+        data = json.loads(raw) if raw.strip() else {}
+        hooks = data.setdefault("hooks", {})
+        session_start = hooks.get("SessionStart", [])
+        command = preflight_command(repo_root, plat, client)
+        managed = {command}
+        if client == "claude":
+            managed.update(_legacy_commands(repo_root, plat), {_claude_hook_command(repo_root, plat)})
+        filtered = _without_managed_actions(session_start, managed)
+        if action == "install" and (enabled or client == "claude"):
+            cmd = command if enabled else _claude_hook_command(repo_root, plat)
+            group = {"hooks": [{"type": "command", "command": cmd}]}
+            if enabled:
+                group["matcher"] = "^(startup|resume|fork)$"
+            filtered.append(group)
+        if filtered != session_start:
+            print(f"[{client.title()} Hook] {mode} {action} SessionStart -> {path}")
+            if client == "codex" and enabled and action == "install":
+                print("Review and trust the new command in Codex /hooks before relying on it.")
+            if apply:
+                hooks["SessionStart"] = filtered
+                replace_file(path, original, json.dumps(data, indent=2) + "\n")
 
     # Only manage whole files whose contents match a known generated script.
     git_hooks_dir = repo_root / ".git" / "hooks"

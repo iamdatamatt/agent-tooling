@@ -104,6 +104,9 @@ Check the shared instruction fields, Git settings, theme, connectors and
 desktop access controls individually.
 
 Verify the Claude Code SessionStart action and the tooling checkout's
-post-merge and post-checkout hooks. They run a warning check. Codex gets
-a written reminder. None of these updates the checkout or applies changes.
-Run the sync preview again after pulling updates.
+post-merge and post-checkout hooks. By default these only warn and Codex
+gets a written reminder. When [preflight](../README.md#quiet-startup-updates)
+is enabled, review the new Codex command in `/hooks`. Verify both startup
+commands and run `python -m tooling preflight --wait --quiet` twice.
+The second run should print nothing when current. Check the sync preview
+and run doctor independently to see all pending reviews.

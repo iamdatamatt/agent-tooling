@@ -269,6 +269,8 @@ def run_doctor(
     smoke: bool = False,
     live_skills: bool = False,
     live_mcps: str | None = None,
+    local_only: bool = False,
+    pending_install: bool = False,
 ) -> int:
     plat = plat or detect_platform()
     explicit_home = home
@@ -287,7 +289,7 @@ def run_doctor(
     infos: list[str] = []
 
     # 1. Repo state
-    dirty, behind, git_note = _git_behind_count(repo_root)
+    dirty, behind, git_note = (False, 0, "") if local_only else _git_behind_count(repo_root)
     if dirty:
         issues.append("repo has uncommitted changes")
     if behind > 0:
@@ -441,8 +443,11 @@ def run_doctor(
     # 5b. Local/private skill sources (from manifest.local.yaml or manifest.yaml)
     try:
         from .skills import report_issue
-        skill_sources = resolve_skill_sources(manifest, home=home, plat=plat)
-        if issue := report_issue(manifest, home):
+        # A verified older installation is expected while the worker fetches
+        # a new pin. Continue checking authentication and unrelated sources.
+        source_manifest = {**manifest, "skill_registry": None} if pending_install else manifest
+        skill_sources = resolve_skill_sources(source_manifest, home=home, plat=plat)
+        if not local_only and (issue := report_issue(manifest, home)):
             issues.append(issue)
         for profile, config in skill_profiles(manifest, paths["hermes"]).items():
             _, dirs = _read_harness_servers("hermes", config)
@@ -462,7 +467,7 @@ def run_doctor(
             issues.append(f"skill_source `{src_name}`: missing path ({src_path})")
             continue
         src_repo: Path | None = src.get("repo_root")
-        if src_repo is not None:
+        if src_repo is not None and not local_only:
             _s_dirty, s_behind, _s_note = _git_behind_count(
                 src_repo,
                 cache_path=cache_file,
@@ -489,7 +494,7 @@ def run_doctor(
         if verbose:
             infos.append(f"skill_source `{src_name}`: {len(skills)} skill(s) checked")
 
-    if manifest.get("parity_file") or live_skills:
+    if (manifest.get("parity_file") and not pending_install) or live_skills:
         from . import parity
         try:
             cfg = parity.policy(manifest)

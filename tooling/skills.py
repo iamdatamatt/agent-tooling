@@ -231,6 +231,19 @@ def install(root, selected, pin, apply):
     return "installed" if apply else "would install"
 
 
+def install_pin(manifest, home, key, spec, pin, apply):
+    root = base(home) / key
+    if apply:
+        root.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root.parent if apply else None) as tmp:
+        selected, candidate = stage(spec, pin["revision"], Path(tmp))
+        require(candidate == pin, f"Hash mismatch for {key}")
+        with FileLock(str(root) + ".lck", timeout=10) if apply else nullcontext():
+            specs, pins, _ = registry(manifest)
+            require(specs.get(key) == spec and pins.get(key) == pin, "Skill lock changed during install")
+            return install(root, selected, pin, apply)
+
+
 def show_diff(old, new):
     def files(root):
         return {p.relative_to(root).as_posix(): p for p in root.rglob("*") if p.is_file()}
@@ -265,12 +278,23 @@ def overlaps(home, plat, pins):
 def run(args):
     manifest = load_manifest(args.repo_root)
     home = args.home or Path.home()
+    if args.report:
+        require(args.action == "check" and not args.source, "Use skills check --report")
+        report = base(home) / REPORT
+        require(not report.is_symlink() and manifest.get("preflight", {}).get("report") != "shared",
+                "Run skills check --report on the host that owns this shared report.")
+        base(home).mkdir(parents=True, exist_ok=True)
+        with FileLock(str(report) + ".lck", timeout=10):
+            return _run(args, manifest, home)
+    return _run(args, manifest, home)
+
+
+def _run(args, manifest, home):
     action = args.action
     require(not args.apply or action in ("install", "update"), "Only install and update accept --apply")
     require(not args.revision or (action in ("update", "diff") and args.source
             and re.fullmatch("[a-f0-9]{40}", args.revision)), "Specify one source and a full commit SHA")
     require(action != "update" or not args.apply or args.revision, "Review first, then specify --revision")
-    require(not args.report or (action == "check" and not args.source), "Use skills check --report")
     specs, pins, lock = registry(manifest, updating=action in ("update", "diff"), source=args.source)
     require(not args.source or args.source in specs, "Unknown source")
     messages = []
@@ -287,17 +311,11 @@ def run(args):
             print(key, pin["revision"], len(pin["hashes"]), "current" if ok else "missing or modified")
             changed |= not ok
             continue
-        writing = action == "install" and args.apply
-        if writing:
-            root.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root.parent if writing else None) as tmp:
-            rev = pin["revision"] if action == "install" else args.revision
-            selected, candidate = stage(spec, rev, Path(tmp))
-            if action == "install":
-                require(candidate == pin, f"Hash mismatch for {key}")
-                with FileLock(str(root) + ".lck", timeout=10) if writing else nullcontext():
-                    print(key, install(root, selected, pin, args.apply))
-                continue
+        if action == "install":
+            print(key, install_pin(manifest, home, key, spec, pin, args.apply))
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            selected, candidate = stage(spec, args.revision, Path(tmp))
             old, new = pin.get("hashes", {}), candidate["hashes"]
             delta = sorted(n for n in old.keys() | new.keys() if old.get(n) != new.get(n))
             if delta:
@@ -324,7 +342,7 @@ def run(args):
                     current[key] = candidate
                     write(lock, current)
     if args.report:
-        base(home).mkdir(parents=True, exist_ok=True)
+        require(registry(manifest)[:2] == (specs, pins), "Skill lock changed during check")
         write(base(home) / REPORT, dict(checked=datetime.now(timezone.utc).isoformat(),
                                         updates=changed, pending=pending, pins={k: v["revision"] for k, v in pins.items()},
                                         results=messages))
